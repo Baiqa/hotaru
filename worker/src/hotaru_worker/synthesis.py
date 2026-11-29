@@ -248,6 +248,7 @@ def allowed_numbers_for(facts: list[dict]) -> set:
             allowed |= _extract_numbers(text)
             for hours, minutes in _DOT_TIME_RE.findall(text):
                 allowed.add(("pair", int(hours), int(minutes)))
+            allowed |= _scaled_numbers(text)
         for n in fact["numbers"]:
             allowed.add(round(float(n["value"]), 2))
             for year in _YEAR_IN_PERIOD_RE.findall(n.get("period") or ""):
@@ -255,15 +256,35 @@ def allowed_numbers_for(facts: list[dict]) -> set:
     return allowed
 
 
+_SCALE_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(тыс|млн|млрд|трлн)", re.IGNORECASE)
+_SCALES = {"тыс": 1e3, "млн": 1e6, "млрд": 1e9, "трлн": 1e12}
+
+
+def _scaled_numbers(text: str) -> set:
+    """«1,5 тысячи» — это и 1.5, и 1500: модель вправе написать «1500 квадратных метров»
+    (иначе предложение с главным фактом события выбрасывалось — пробный прогон 2026-11-30)."""
+    return {
+        round(float(value.replace(",", ".")) * _SCALES[unit.lower()], 2)
+        for value, unit in _SCALE_RE.findall(text or "")
+    }
+
+
 def _foreign_numbers(text: str, allowed: set, allowed_years: set[int]) -> set:
     """Годы больше не пропускаются без проверки: модель писала «октябре 2024» и «около
     2000 постановлений» при событиях ноября 2026 (2026-11-29). Год можно, если он есть в
-    фактах или близок к году публикации статей события."""
+    фактах или близок к году публикации статей события. «1,5 тыс.» в тексте при 1500 в
+    фактах — то же число."""
+    scaled_in_text = {
+        round(float(value.replace(",", ".")), 2): round(float(value.replace(",", ".")) * _SCALES[unit.lower()], 2)
+        for value, unit in _SCALE_RE.findall(text or "")
+    }
     bad = set()
     for n in _extract_numbers(text):
         if n in allowed:
             continue
         if _is_year_like(n) and int(n) in allowed_years:
+            continue
+        if n in scaled_in_text and scaled_in_text[n] in allowed:
             continue
         bad.add(n)
     return bad
@@ -303,11 +324,14 @@ def generate_render(
     prompt_template = _PROMPT_TEMPLATES[format]
     prompt = prompt_template.format(facts=_format_facts(facts))
 
+    best: tuple[str, list[list[str]], str] | None = None
+    best_len = 0
     for attempt in range(MAX_GENERATION_RETRIES):
         response, model_used = _call_model(client, prompt)
 
         kept_sentences: list[str] = []
         kept_claim_ids: list[list[str]] = []
+        rejected: list[tuple[str, str]] = []  # (предложение, причина) — для повторной попытки
         for sentence in response.sentences:
             cited = [cid for cid in sentence.claim_ids if cid in allowed_claim_ids]
             if not cited:
@@ -315,6 +339,7 @@ def generate_render(
                 continue
             if _copies_original(sentence.text, original_shingles):
                 logger.info("событие %s: предложение совпадает с оригиналом, отброшено: %r", event_id, sentence.text)
+                rejected.append((sentence.text, "дословно повторяет формулировку источника — перескажи другими словами и в другом порядке"))
                 continue
             bad_numbers = _foreign_numbers(sentence.text, allowed_numbers, years)
             if bad_numbers:
@@ -322,16 +347,32 @@ def generate_render(
                     "событие %s: числа %s не найдены среди фактов, предложение отброшено: %r",
                     event_id, bad_numbers, sentence.text,
                 )
+                shown = ", ".join(sorted(str(n) for n in bad_numbers))
+                rejected.append((sentence.text, f"числа {shown} нет в фактах — пиши числа только как в тексте фактов"))
                 continue
             kept_sentences.append(sentence.text)
             kept_claim_ids.append(cited)
 
-        if kept_sentences:
-            return "\n".join(kept_sentences), kept_claim_ids, model_used
+        if kept_sentences and len(kept_sentences) > best_len:
+            best = ("\n".join(kept_sentences), kept_claim_ids, model_used)
+            best_len = len(kept_sentences)
+        if kept_sentences and not rejected:
+            return best
+        # Отброшенное предложение часто несёт главный факт события (пробный прогон 2026-11-30:
+        # «пожар на 1,5 тыс. кв. м» и «финал 34:33» выпадали из-за близости к заголовку) —
+        # повторяем генерацию, показав модели, что и почему отброшено. Лучший результат
+        # (больше прошедших предложений) остаётся, если повтор не помог.
+        if rejected:
+            prompt = prompt_template.format(facts=_format_facts(facts)) + (
+                "\n\nВ прошлой попытке эти предложения отклонены проверкой:\n"
+                + "\n".join(f"- «{text}»: {reason}" for text, reason in rejected)
+                + "\nНапиши сводку заново, сохранив эти факты, но исправив указанное."
+            )
         logger.warning(
-            "событие %s: после пост-проверки не осталось ни одного предложения (попытка %s/%s)",
-            event_id, attempt + 1, MAX_GENERATION_RETRIES,
+            "событие %s: пост-проверка отбросила %s предложений, осталось %s (попытка %s/%s)",
+            event_id, len(rejected), len(kept_sentences), attempt + 1, MAX_GENERATION_RETRIES,
         )
 
-    logger.warning("событие %s: генерация не прошла пост-проверку после %s попыток, пропускаю", event_id, MAX_GENERATION_RETRIES)
-    return None
+    if best is None:
+        logger.warning("событие %s: генерация не прошла пост-проверку после %s попыток, пропускаю", event_id, MAX_GENERATION_RETRIES)
+    return best

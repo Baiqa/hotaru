@@ -93,7 +93,32 @@ def test_sentence_with_foreign_number_is_dropped_rest_is_kept(monkeypatch):
     calls = fake_model(monkeypatch, response(("Ставка составила 17%.", ["c1"]), ("Ставка составила 16,5%.", ["c1"])))
     body, claims, _ = synthesis.generate_render(None, "e1", FACTS, "summary_30s")
     assert body == "Ставка составила 16,5%." and claims == [["c1"]]
-    assert len(calls) == 1
+    # Отброшенное предложение показывается модели в повторной попытке.
+    assert len(calls) == 2 and "Ставка составила 17%." in calls[1] and "17.0" in calls[1]
+
+
+def test_retry_result_with_more_sentences_wins(monkeypatch):
+    first = response(("Ставка 17%.", ["c1"]), ("Решение в пятницу.", ["c2"]))
+    second = response(("Ставка 16,5%.", ["c1"]), ("Решение в пятницу.", ["c2"]))
+    fake_model(monkeypatch, first, second)
+    body, _, _ = synthesis.generate_render(None, "e1", FACTS, "summary_30s")
+    assert body == "Ставка 16,5%.\nРешение в пятницу."
+
+
+def test_retry_that_is_worse_keeps_first_result(monkeypatch):
+    first = response(("Ставка 17%.", ["c1"]), ("Решение в пятницу.", ["c2"]), ("Ставка 16,5%.", ["c1"]))
+    second = response(("Без ссылки.", []))
+    fake_model(monkeypatch, first, second)
+    body, _, _ = synthesis.generate_render(None, "e1", FACTS, "summary_30s")
+    assert body == "Решение в пятницу.\nСтавка 16,5%."
+
+
+def test_scaled_numbers_match_both_ways(monkeypatch):
+    facts = [dict(FACTS[1], claim_id="c5", text="Пожар локализован на площади 1,5 тысячи квадратных метров", evidence="x", numbers=[]),
+             dict(FACTS[1], claim_id="c6", text="Ущерб составил 2000000 рублей", evidence="x", numbers=[])]
+    fake_model(monkeypatch, response(("Площадь пожара — 1500 кв. м.", ["c5"]), ("Ущерб — 2 млн рублей.", ["c6"])))
+    body, _, _ = synthesis.generate_render(None, "e1", facts, "summary_30s")
+    assert body == "Площадь пожара — 1500 кв. м.\nУщерб — 2 млн рублей."
 
 
 def test_generation_retried_only_when_nothing_left(monkeypatch):
