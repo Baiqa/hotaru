@@ -310,3 +310,38 @@ def test_require_grouped_holds_multi_events_until_all_claims_are_grouped(conn, m
             (group_id, claim_rows[1]["id"]),
         )
     assert multi in queue_ids(conn)
+
+
+def test_merge_drops_absorbed_claim_groups_so_facts_are_regrouped(conn):
+    canonical = make_event(conn, sources=2)
+    absorbed = make_event(conn, sources=1)
+    with conn.cursor() as cur:
+        cur.execute(
+            "select c.id from claims c join event_articles ea on ea.article_id = c.article_id where ea.event_id = %s",
+            (absorbed,),
+        )
+        claim_id = cur.fetchone()["id"]
+        cur.execute("insert into claim_groups (event_id, bucket) values (%s, 'unique') returning id", (absorbed,))
+        group_id = cur.fetchone()["id"]
+        cur.execute(
+            "insert into claim_group_members (claim_group_id, claim_id, relation) values (%s, %s, 'confirms')",
+            (group_id, claim_id),
+        )
+    db.merge_events(conn, canonical, absorbed)
+    with conn.cursor() as cur:
+        cur.execute("select count(*) n from claim_groups where event_id = %s", (absorbed,))
+        assert cur.fetchone()["n"] == 0
+        cur.execute("select count(*) n from claim_group_members where claim_id = %s", (claim_id,))
+        assert cur.fetchone()["n"] == 0  # факт снова без группы — встанет в очередь группировки
+        cur.execute("select status, canonical_id from events where id = %s", (absorbed,))
+        row = cur.fetchone()
+        assert row["status"] == "merged" and row["canonical_id"] == canonical
+
+
+def test_event_originals_returns_texts_and_publication_years(conn):
+    event_id = make_event(conn, sources=2)
+    texts, years = db.event_originals(conn, event_id)
+    assert texts.count("тест") == 2 and texts.count("текст") == 2
+    from datetime import datetime, timezone
+    now_year = datetime.now(timezone.utc).year
+    assert {now_year - 1, now_year, now_year + 1} <= years

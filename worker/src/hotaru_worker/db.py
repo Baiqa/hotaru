@@ -752,6 +752,11 @@ def merge_events(conn, canonical_id: str, absorbed_id: str) -> None:
             "update event_articles set event_id = %s where event_id = %s",
             (canonical_id, absorbed_id),
         )
+        # Группы фактов поглощённого события удаляются (члены — каскадом): его факты
+        # снова попадают в очередь группировки и встают в группы канонического события.
+        # Раньше группы оставались у слитого события, и синтез канонического их не видел
+        # (событие 0ed5eee5 -> f3a9b11b, 2026-11-29).
+        cur.execute("delete from claim_groups where event_id = %s", (absorbed_id,))
         cur.execute(
             "update events set canonical_id = %s, status = 'merged' where id = %s",
             (canonical_id, absorbed_id),
@@ -1105,6 +1110,27 @@ def event_facts_for_synthesis(conn, event_id: str) -> list[dict]:
         for row in claims:
             row["numbers"] = numbers_by_claim.get(row["claim_id"], [])
         return claims
+
+
+def event_originals(conn, event_id: str) -> tuple[list[str], set[int]]:
+    """Заголовки, лиды и тела статей события — только для проверки синтеза на дословное
+    копирование (модель-синтезатор их не видит), и годы публикации статей (± drift)
+    для проверки годов в тексте (2026-11-29)."""
+    from .synthesis import ALLOWED_YEAR_DRIFT
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            select a.title, a.lead, a.body, extract(year from a.published_at)::int as year
+            from event_articles ea join articles a on a.id = ea.article_id
+            where ea.event_id = %s
+            """,
+            (event_id,),
+        )
+        rows = cur.fetchall()
+    texts = [t for r in rows for t in (r["title"], r["lead"], r["body"]) if t]
+    years = {y + d for r in rows if r["year"] for y in [r["year"]] for d in range(-ALLOWED_YEAR_DRIFT, ALLOWED_YEAR_DRIFT + 1)}
+    return texts, years
 
 
 def save_render(

@@ -1,3 +1,4 @@
+import json
 import logging
 
 import httpx
@@ -21,7 +22,79 @@ FORMATS = ("summary_30s",)
 MAX_SINGLE_EVENTS_PER_RUN = 10
 
 
+def _is_quota_wall(exc: Exception) -> bool:
+    return (isinstance(exc, genai_errors.APIError) and exc.code == 429) or (
+        isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429
+    )
+
+
+def run_for_events(event_ids: list[str], dry_run_path: str | None = None) -> dict:
+    """Пересоздание сводок для заданных событий (план ispravlenie-sinteza-yadra, п. 1.8),
+    мимо очереди events_missing_render. С dry_run_path новый текст вместе со старым пишется
+    в JSONL-файл, БД не меняется. Без него новый текст заменяет старый только если прошёл
+    пост-проверку: при неудаче старый текст остаётся."""
+    cfg = config.load()
+    client = synthesis.build_client()
+    if not quota.has_quota(client, synthesis.MODEL):
+        quota.mark_gemini_dead()
+        if not cfg.groq_api_key:
+            return {"events_processed": 0, "skipped_quota_exhausted": True}
+    stats = {"events_processed": 0, "renders_written": 0, "failed_generation": 0, "no_facts": 0, "dry_run": bool(dry_run_path)}
+    out = open(dry_run_path, "a", encoding="utf-8") if dry_run_path else None
+    try:
+        with db.connect(cfg.database_url) as conn:
+            for event_id in event_ids:
+                if runlog.out_of_time():
+                    stats["stopped_by_time"] = True
+                    break
+                facts = db.event_facts_for_synthesis(conn, event_id)
+                if not facts:
+                    stats["no_facts"] += 1
+                    continue
+                originals, allowed_years = db.event_originals(conn, event_id)
+                for format in FORMATS:
+                    try:
+                        result = synthesis.generate_render(
+                            client, event_id, facts, format, originals=originals, allowed_years=allowed_years
+                        )
+                    except (genai_errors.APIError, httpx.TransportError, httpx.HTTPStatusError, ValueError, KeyError) as exc:
+                        if _is_quota_wall(exc):
+                            stats["skipped_quota_exhausted"] = True
+                            logger.warning("квота кончилась на событии %s, останавливаюсь", event_id)
+                            return stats
+                        logger.warning("сбой генерации для события %s (%s)", event_id, exc)
+                        stats["failed_generation"] += 1
+                        continue
+                    stats["events_processed"] += 1
+                    if result is None:
+                        stats["failed_generation"] += 1
+                        if out:
+                            out.write(json.dumps({"event_id": str(event_id), "format": format, "body": None}, ensure_ascii=False) + "\n")
+                            out.flush()
+                        continue
+                    body, sentence_claims, model_used = result
+                    if out:
+                        out.write(json.dumps({"event_id": str(event_id), "format": format, "body": body,
+                                              "claims": sentence_claims, "model": model_used}, ensure_ascii=False) + "\n")
+                        out.flush()
+                    else:
+                        db.save_render(conn, event_id, format, "ru", body, model_used, sentence_claims)
+                        db.record_render_result(conn, event_id, ok=True)
+                    stats["renders_written"] += 1
+    finally:
+        if out:
+            out.close()
+    logger.info("пересоздание сводок завершено: %s", stats)
+    return stats
+
+
 def run_once() -> dict:
+    events_file = getattr(runlog.args(), "events_file", None)
+    if events_file:
+        with open(events_file, encoding="utf-8") as fh:
+            ids = [line.strip() for line in fh if line.strip()]
+        return run_for_events(ids, getattr(runlog.args(), "dry_run", None))
+
     cfg = config.load()
     client = synthesis.build_client()
 
@@ -69,11 +142,14 @@ def run_once() -> dict:
                     if not facts:
                         failed_this_run.append(event["id"])
                         continue
+                    originals, allowed_years = db.event_originals(conn, event["id"])
                     event_ok = True
                     counted_failure = False
                     for format in FORMATS:
                         try:
-                            result = synthesis.generate_render(client, event["id"], facts, format)
+                            result = synthesis.generate_render(
+                                client, event["id"], facts, format, originals=originals, allowed_years=allowed_years
+                            )
                         except (genai_errors.APIError, httpx.TransportError, httpx.HTTPStatusError, ValueError, KeyError) as exc:
                             # ValueError/KeyError — Groq без схемной привязки может
                             # вернуть JSON, не проходящий даже терпимый парсинг
@@ -148,8 +224,13 @@ def run_once() -> dict:
     return stats
 
 
+def _add_arguments(parser) -> None:
+    parser.add_argument("--events-file", help="файл с id событий (по одному в строке): пересоздать их сводки мимо очереди")
+    parser.add_argument("--dry-run", metavar="JSONL", help="с --events-file: писать тексты в файл, БД не менять")
+
+
 def main() -> None:
-    runlog.run("synthesize", run_once)
+    runlog.run("synthesize", run_once, add_arguments=_add_arguments)
 
 
 if __name__ == "__main__":

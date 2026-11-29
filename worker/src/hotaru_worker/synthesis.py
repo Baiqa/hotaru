@@ -41,7 +41,25 @@ _PROMPT_TEMPLATES = {
     "full_breakdown": (_PROMPTS_DIR / "synthesize_full_breakdown.txt").read_text(encoding="utf-8"),
 }
 
-_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+# Число в тексте — одно из трёх (порядок альтернатив важен):
+#  1) пара через двоеточие: время «16:10» или счёт «34:33» — сравнивается целиком,
+#     иначе «20:00» давало числа 20 и 0 (0 не находился в фактах — 2026-11-29);
+#  2) число с разделителями тысяч «1 000», «522 711» (обычный, неразрывный, узкий пробел) —
+#     раньше резалось на 1 и 0, на этом падало большинство из 57 отклонённых событий ядра;
+#  3) обычное целое или десятичное «4,8» / «4.8».
+_NUMBER_RE = re.compile(
+    r"(?<![\d.,])(?:"
+    r"(\d{1,2}):(\d{2})(?!\d)"
+    r"|(\d{1,3}(?:[    ]\d{3})+(?!\d)(?:[.,]\d+)?)"
+    r"|(\d+(?:[.,]\d+)?)"
+    r")"
+)
+# «В 16.10 пожар ликвидирован» — время через точку в цитате; разрешает и запись «16:10».
+_DOT_TIME_RE = re.compile(r"(?<![\d.,])(\d{1,2})\.(\d{2})(?![\d.,])")
+_THOUSANDS_SEP_RE = re.compile(r"[    ]")
+_YEAR_IN_PERIOD_RE = re.compile(r"(?<!\d)(19\d{2}|20\d{2}|2100)(?!\d)")
+# Года публикации статей события ± столько лет можно упоминать без факта («в 2026 году»).
+ALLOWED_YEAR_DRIFT = 1
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
 
 
@@ -67,17 +85,34 @@ def _format_number(value: float) -> str:
     return str(int(value)) if value == int(value) else f"{value:g}"
 
 
+def _number_is_written_in(value: float, text: str) -> bool:
+    """Число уже есть в тексте факта — тогда модель должна взять его оттуда, как написано.
+    Пара «16:10» считается записью и 16.1: так время хранится в claim_numbers, и модель,
+    видя 16.1 в numbers, писала «в 16.1» (2026-11-29)."""
+    value = round(value, 2)
+    for token in _extract_numbers(text):
+        if token == value:
+            return True
+        if isinstance(token, tuple) and round(float(f"{token[1]}.{token[2]:02d}"), 2) == value:
+            return True
+    return False
+
+
 def _format_facts(facts: list[dict]) -> str:
     lines = []
     for fact in facts:
+        # В numbers показываем только числа, которых нет в тексте факта: остальные модель
+        # берёт из текста в исходной записи (время, тысячи, запятая в дробях).
+        extra = [n for n in fact["numbers"] if not _number_is_written_in(n["value"], fact["text"])]
         numbers = ", ".join(
             f"{n['label']}={_format_number(n['value'])}{n['unit'] or ''} ({n['period']})"
             if n["period"]
             else f"{n['label']}={_format_number(n['value'])}{n['unit'] or ''}"
-            for n in fact["numbers"]
+            for n in extra
         )
         lines.append(
-            f"- claim_id={fact['claim_id']} bucket={fact['bucket']} источник={fact['source_name']}\n"
+            f"- claim_id={fact['claim_id']} тип={fact.get('type') or 'fact'} bucket={fact['bucket']}"
+            f" источник={fact['source_name']}\n"
             f"  текст: {fact['text']}\n"
             f"  numbers: [{numbers}]"
         )
@@ -184,35 +219,86 @@ def _copies_original(sentence_text: str, evidence_shingles: set[tuple[str, ...]]
     return bool(_word_shingles(sentence_text, SHINGLE_WINDOW) & evidence_shingles)
 
 
-def _extract_numbers(text: str) -> set[float]:
-    found = set()
-    for match in _NUMBER_RE.findall(text):
+def _extract_numbers(text: str) -> set:
+    """Числа текста: float для обычных, ("pair", a, b) для «16:10» / «34:33»."""
+    found: set = set()
+    for m in _NUMBER_RE.finditer(text or ""):
+        if m.group(1) is not None:
+            found.add(("pair", int(m.group(1)), int(m.group(2))))
+            continue
+        raw = m.group(3) or m.group(4)
         try:
-            found.add(round(float(match.replace(",", ".")), 2))
+            found.add(round(float(_THOUSANDS_SEP_RE.sub("", raw).replace(",", ".")), 2))
         except ValueError:
             continue
     return found
 
 
-def _is_year_like(value: float) -> bool:
-    return value == int(value) and 1900 <= value <= 2100
+def _is_year_like(value) -> bool:
+    return isinstance(value, float) and value == int(value) and 1900 <= value <= 2100
+
+
+def allowed_numbers_for(facts: list[dict]) -> set:
+    """Числа, которые можно писать в тексте: claim_numbers, числа из текста и цитат фактов
+    и годы из period. Раньше только claim_numbers — «Северный поток 1» из текста факта
+    отклонял всю генерацию (2026-11-29)."""
+    allowed: set = set()
+    for fact in facts:
+        for text in (fact["text"], fact.get("evidence") or ""):
+            allowed |= _extract_numbers(text)
+            for hours, minutes in _DOT_TIME_RE.findall(text):
+                allowed.add(("pair", int(hours), int(minutes)))
+        for n in fact["numbers"]:
+            allowed.add(round(float(n["value"]), 2))
+            for year in _YEAR_IN_PERIOD_RE.findall(n.get("period") or ""):
+                allowed.add(float(year))
+    return allowed
+
+
+def _foreign_numbers(text: str, allowed: set, allowed_years: set[int]) -> set:
+    """Годы больше не пропускаются без проверки: модель писала «октябре 2024» и «около
+    2000 постановлений» при событиях ноября 2026 (2026-11-29). Год можно, если он есть в
+    фактах или близок к году публикации статей события."""
+    bad = set()
+    for n in _extract_numbers(text):
+        if n in allowed:
+            continue
+        if _is_year_like(n) and int(n) in allowed_years:
+            continue
+        bad.add(n)
+    return bad
 
 
 def generate_render(
-    client: genai.Client, event_id: str, facts: list[dict], format: str
+    client: genai.Client,
+    event_id: str,
+    facts: list[dict],
+    format: str,
+    originals: list[str] | None = None,
+    allowed_years: set[int] | None = None,
 ) -> tuple[str, list[list[str]], str] | None:
     """Раздел 3.4 CLAUDE.md: модель видит ТОЛЬКО facts (не исходные статьи).
-    Возвращает (body, sentence_claims, model) либо None, если даже после
-    MAX_GENERATION_RETRIES не удалось получить проверяемую генерацию — вызывающий
-    код должен пропустить событие в этом прогоне, не блокируя остальные.
+
+    originals — заголовки, лиды и тела статей события: модель их не видит, они нужны
+    только для проверки на дословное копирование (раньше сверялось лишь с evidence, и 7
+    текстов ядра повторяли РИА на 9+ слов — 2026-11-29). allowed_years — годы, которые
+    можно упоминать без факта (год публикации статей ± ALLOWED_YEAR_DRIFT).
+
+    Предложение выбрасывается, если в нём нет известного claim_id, оно копирует оригинал
+    или содержит число не из фактов. Генерация повторяется, только если не осталось ни
+    одного предложения (раньше одно чужое число отклоняло весь текст). Возвращает
+    (body, sentence_claims, model) либо None после MAX_GENERATION_RETRIES попыток.
     """
     # claim_id из БД приходит как uuid.UUID, модель возвращает строки — сравниваем
     # как строки, иначе `str in set[UUID]` всегда False (реальный баг, 2026-11-04).
     allowed_claim_ids = {str(fact["claim_id"]) for fact in facts}
-    allowed_numbers = {round(n["value"], 2) for fact in facts for n in fact["numbers"]}
-    evidence_shingles: set[tuple[str, ...]] = set()
+    allowed_numbers = allowed_numbers_for(facts)
+    years = set(allowed_years or ())
+    original_shingles: set[tuple[str, ...]] = set()
     for fact in facts:
-        evidence_shingles |= _word_shingles(fact["evidence"], SHINGLE_WINDOW)
+        original_shingles |= _word_shingles(fact["evidence"], SHINGLE_WINDOW)
+    for text in originals or ():
+        original_shingles |= _word_shingles(text, SHINGLE_WINDOW)
 
     prompt_template = _PROMPT_TEMPLATES[format]
     prompt = prompt_template.format(facts=_format_facts(facts))
@@ -227,30 +313,25 @@ def generate_render(
             if not cited:
                 logger.info("событие %s: предложение без claim_id отброшено: %r", event_id, sentence.text)
                 continue
-            if _copies_original(sentence.text, evidence_shingles):
+            if _copies_original(sentence.text, original_shingles):
                 logger.info("событие %s: предложение совпадает с оригиналом, отброшено: %r", event_id, sentence.text)
+                continue
+            bad_numbers = _foreign_numbers(sentence.text, allowed_numbers, years)
+            if bad_numbers:
+                logger.warning(
+                    "событие %s: числа %s не найдены среди фактов, предложение отброшено: %r",
+                    event_id, bad_numbers, sentence.text,
+                )
                 continue
             kept_sentences.append(sentence.text)
             kept_claim_ids.append(cited)
 
-        if not kept_sentences:
-            logger.warning("событие %s: после пост-проверки не осталось ни одного предложения, пропускаю", event_id)
-            return None
+        if kept_sentences:
+            return "\n".join(kept_sentences), kept_claim_ids, model_used
+        logger.warning(
+            "событие %s: после пост-проверки не осталось ни одного предложения (попытка %s/%s)",
+            event_id, attempt + 1, MAX_GENERATION_RETRIES,
+        )
 
-        bad_numbers = {
-            n
-            for text in kept_sentences
-            for n in _extract_numbers(text)
-            if not _is_year_like(n) and n not in allowed_numbers
-        }
-        if bad_numbers:
-            logger.warning(
-                "событие %s: числа %s не найдены среди фактов (попытка %s/%s), повторяю генерацию",
-                event_id, bad_numbers, attempt + 1, MAX_GENERATION_RETRIES,
-            )
-            continue
-
-        return "\n".join(kept_sentences), kept_claim_ids, model_used
-
-    logger.warning("событие %s: генерация не прошла пост-проверку по числам после %s попыток, пропускаю", event_id, MAX_GENERATION_RETRIES)
+    logger.warning("событие %s: генерация не прошла пост-проверку после %s попыток, пропускаю", event_id, MAX_GENERATION_RETRIES)
     return None
