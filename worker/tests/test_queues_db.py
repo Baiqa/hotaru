@@ -345,3 +345,22 @@ def test_event_originals_returns_texts_and_publication_years(conn):
     from datetime import datetime, timezone
     now_year = datetime.now(timezone.utc).year
     assert {now_year - 1, now_year, now_year + 1} <= years
+
+
+def test_updates_relation_is_allowed_and_does_not_make_group_disputed(conn):
+    event_id = make_event(conn, sources=2)
+    with conn.cursor() as cur:
+        cur.execute(
+            "select c.id from claims c join event_articles ea on ea.article_id = c.article_id where ea.event_id = %s",
+            (event_id,),
+        )
+        first, second = [r["id"] for r in cur.fetchall()]
+        cur.execute("insert into claim_groups (event_id, bucket) values (%s, 'unique') returning id", (event_id,))
+        group_id = cur.fetchone()["id"]
+        cur.execute("insert into claim_group_members (claim_group_id, claim_id, relation) values (%s, %s, 'confirms')", (group_id, first))
+        cur.execute("insert into claim_group_members (claim_group_id, claim_id, relation) values (%s, %s, 'updates')", (group_id, second))
+    db.recompute_claim_group(conn, group_id)
+    with conn.cursor() as cur:
+        cur.execute("select bucket, source_count from claim_groups where id = %s", (group_id,))
+        row = cur.fetchone()
+    assert row["bucket"] == "confirmed" and row["source_count"] == 2

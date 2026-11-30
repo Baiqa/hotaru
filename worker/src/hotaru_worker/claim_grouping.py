@@ -35,6 +35,9 @@ _PROMPT_TEMPLATE = _PROMPT_PATH.read_text(encoding="utf-8")
 class Relation(enum.Enum):
     CONFIRMS = "confirms"
     CONTRADICTS = "contradicts"
+    # Тот же факт, сообщение позже с обновлёнными данными (5 → 6 погибших). Не противоречие:
+    # до 2026-12-01 такие пары шли в contradicts и давали ложное «источники расходятся».
+    UPDATES = "updates"
     DIFFERENT = "different"
 
 
@@ -95,16 +98,30 @@ def _classify_relation_groq(api_key: str, prompt: str) -> Relation:
     файл (он и дальше работает для Gemini как есть)."""
     groq_prompt = prompt + (
         '\n\nОтветь в формате JSON: {"relation": "confirms"} '
-        '(или "contradicts", или "different").'
+        '(или "updates", или "contradicts", или "different").'
     )
     content = groq_client.call_json(api_key, groq_prompt)
     return Relation(json.loads(content)["relation"])
 
 
+def _format_published(value) -> str:
+    """Время публикации статьи для классификатора: без него «5 погибших» утром и «6» вечером
+    выглядели противоречием (2026-12-01)."""
+    if value is None:
+        return "время неизвестно"
+    if isinstance(value, str):
+        return value[:16].replace("T", " ")
+    return value.strftime("%Y-%m-%d %H:%M UTC")
+
+
 def _classify_relation(client: genai.Client, candidate: dict, new_claim: dict) -> Relation:
     prompt = _PROMPT_TEMPLATE.format(
         text_a=candidate["text"], evidence_a=candidate["evidence"],
+        source_a=candidate.get("source_name") or "источник неизвестен",
+        published_a=_format_published(candidate.get("published_at")),
         text_b=new_claim["text"], evidence_b=new_claim["evidence"],
+        source_b=new_claim.get("source_name") or "источник неизвестен",
+        published_b=_format_published(new_claim.get("published_at")),
     )
     groq_api_key = os.environ.get("GROQ_API_KEY")
 
@@ -131,12 +148,26 @@ def _classify_relation(client: genai.Client, candidate: dict, new_claim: dict) -
             return _classify_relation_groq(groq_api_key, prompt)
 
 
+def _closest_member(conn, claim_group_id: str, claim_embedding: list[float]) -> dict:
+    """Самый похожий по эмбеддингу член группы; без эмбеддингов — самый ранний, как раньше."""
+    members = db.claim_group_members_for_compare(conn, claim_group_id)
+    best, best_sim = None, -2.0
+    for member in members:
+        if member["embedding"] is None:
+            continue
+        vec = member["embedding"].to_list() if hasattr(member["embedding"], "to_list") else member["embedding"]
+        sim = _cosine_similarity(claim_embedding, vec)
+        if sim > best_sim:
+            best, best_sim = member, sim
+    return best or members[0]
+
+
 def group_claim(conn, client: genai.Client, claim: dict, event_id: str) -> str:
     """Раздел 3.4 CLAUDE.md: присоединяет claim к существующей группе события события
     (confirms/contradicts) либо заводит новую. claim — dict с id/text/evidence/embedding
     (embedding как pgvector.Vector или list[float], приводим через .to_list() при чтении
     из БД — вызывающий код должен передавать list[float]).
-    Возвращает "confirms" | "contradicts" | "new" — для статистики раннера.
+    Возвращает "confirms" | "updates" | "contradicts" | "new" — для статистики раннера.
     """
     groups = db.event_claim_groups(conn, event_id)
     claim_embedding = claim["embedding"].to_list() if hasattr(claim["embedding"], "to_list") else claim["embedding"]
@@ -159,8 +190,7 @@ def group_claim(conn, client: genai.Client, claim: dict, event_id: str) -> str:
         if similarity >= HIGH_THRESHOLD and not numbers_conflict:
             relation = Relation.CONFIRMS
         else:
-            representative = db.claim_group_representative(conn, group["id"])
-            relation = _classify_relation(client, representative, claim)
+            relation = _classify_relation(client, _closest_member(conn, group["id"], claim_embedding), claim)
 
         if relation is Relation.DIFFERENT:
             continue

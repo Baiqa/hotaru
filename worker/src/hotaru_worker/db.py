@@ -402,8 +402,11 @@ def claims_missing_group(conn, limit: int) -> list[dict]:
     with conn.cursor() as cur:
         cur.execute(
             """
-            select c.id, c.article_id, c.text, c.evidence, c.embedding, ea.event_id
+            select c.id, c.article_id, c.text, c.evidence, c.embedding, ea.event_id,
+                   s.name as source_name, a.published_at
             from claims c
+            join articles a on a.id = c.article_id
+            join sources s on s.id = a.source_id
             join event_articles ea on ea.article_id = c.article_id
             join events e on e.id = ea.event_id
             left join claim_group_members cgm on cgm.claim_id = c.id
@@ -443,6 +446,26 @@ def claim_group_representative(conn, claim_group_id: str) -> dict:
             (claim_group_id,),
         )
         return cur.fetchone()
+
+
+def claim_group_members_for_compare(conn, claim_group_id: str) -> list[dict]:
+    """Члены группы с эмбеддингом, изданием и временем публикации — новый факт сравнивается
+    с самым похожим из них, а не только с самым ранним (2026-12-01: сравнение с ранним давало
+    «погибли 6» против «ранены 10»)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            select c.id, c.text, c.evidence, c.embedding, s.name as source_name, a.published_at
+            from claim_group_members m
+            join claims c on c.id = m.claim_id
+            join articles a on a.id = c.article_id
+            join sources s on s.id = a.source_id
+            where m.claim_group_id = %s
+            order by m.joined_at
+            """,
+            (claim_group_id,),
+        )
+        return cur.fetchall()
 
 
 def claim_group_numbers_conflict(conn, claim_group_id: str, claim_id: str) -> bool:
@@ -1080,7 +1103,7 @@ def event_facts_for_synthesis(conn, event_id: str) -> list[dict]:
         cur.execute(
             """
             select c.id as claim_id, c.text, c.evidence, c.type, c.created_at,
-                   s.name as source_name, a.url as source_url,
+                   s.name as source_name, a.url as source_url, a.published_at,
                    cg.id as group_id, cg.bucket, cg.source_count, cgm.relation
             from claims c
             join articles a on a.id = c.article_id

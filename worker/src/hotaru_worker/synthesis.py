@@ -98,6 +98,14 @@ def _number_is_written_in(value: float, text: str) -> bool:
     return False
 
 
+def _format_published(value) -> str:
+    """Время публикации в строке факта: без него правило «при обновлениях пиши последнее»
+    модель выполнить не могла (2026-12-01)."""
+    if value is None:
+        return ""
+    return f" опубликовано={value.strftime('%d.%m %H:%M')} UTC" if hasattr(value, "strftime") else f" опубликовано={value}"
+
+
 def _format_facts(facts: list[dict]) -> str:
     lines = []
     for fact in facts:
@@ -112,7 +120,7 @@ def _format_facts(facts: list[dict]) -> str:
         )
         lines.append(
             f"- claim_id={fact['claim_id']} тип={fact.get('type') or 'fact'} bucket={fact['bucket']}"
-            f" источник={fact['source_name']}\n"
+            f" источник={fact['source_name']}{_format_published(fact.get('published_at'))}\n"
             f"  текст: {fact['text']}\n"
             f"  numbers: [{numbers}]"
         )
@@ -256,8 +264,19 @@ def allowed_numbers_for(facts: list[dict]) -> set:
     return allowed
 
 
-_SCALE_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(тыс|млн|млрд|трлн)", re.IGNORECASE)
-_SCALES = {"тыс": 1e3, "млн": 1e6, "млрд": 1e9, "трлн": 1e12}
+# Множители: сокращения и полные слова, русские и английские («$250bn», «$1.78tn», «2 trillion»).
+# До 2026-12-01 полные слова и английские не распознавались, и «1,5 млрд» проходило при «1,5 млн».
+_SCALE_RE = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*(тыс|млн|миллион|млрд|миллиард|трлн|триллион|thousand|million|mn|billion|bn|trillion|tn)"
+    r"(?![a-z])",
+    re.IGNORECASE,
+)
+_SCALES = {
+    "тыс": 1e3, "thousand": 1e3,
+    "млн": 1e6, "миллион": 1e6, "million": 1e6, "mn": 1e6,
+    "млрд": 1e9, "миллиард": 1e9, "billion": 1e9, "bn": 1e9,
+    "трлн": 1e12, "триллион": 1e12, "trillion": 1e12, "tn": 1e12,
+}
 
 
 def _scaled_numbers(text: str) -> set:
@@ -273,18 +292,21 @@ def _foreign_numbers(text: str, allowed: set, allowed_years: set[int]) -> set:
     """Годы больше не пропускаются без проверки: модель писала «октябре 2024» и «около
     2000 постановлений» при событиях ноября 2026 (2026-11-29). Год можно, если он есть в
     фактах или близок к году публикации статей события. «1,5 тыс.» в тексте при 1500 в
-    фактах — то же число."""
+    фактах — то же число. Число с множителем проверяется вместе с множителем: «1,5 млрд»
+    не проходит при «1,5 млн» в фактах, хотя само 1,5 там есть."""
     scaled_in_text = {
         round(float(value.replace(",", ".")), 2): round(float(value.replace(",", ".")) * _SCALES[unit.lower()], 2)
         for value, unit in _SCALE_RE.findall(text or "")
     }
     bad = set()
     for n in _extract_numbers(text):
+        if n in scaled_in_text:
+            if scaled_in_text[n] not in allowed:
+                bad.add(n)
+            continue
         if n in allowed:
             continue
         if _is_year_like(n) and int(n) in allowed_years:
-            continue
-        if n in scaled_in_text and scaled_in_text[n] in allowed:
             continue
         bad.add(n)
     return bad

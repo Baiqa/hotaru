@@ -216,3 +216,26 @@ def test_clean_retry_of_equal_length_wins(monkeypatch):
     fake_model(monkeypatch, first, second)
     body, _, _ = synthesis.generate_render(None, "e1", FACTS, "summary_30s")
     assert body == "Ставка 16,5%."
+
+
+@pytest.mark.parametrize(
+    "fact_text, sentence, ok",
+    [
+        ("Ущерб 1,5 млн рублей", "Ущерб составил 1,5 млрд рублей.", False),
+        ("Ущерб 1,5 млн рублей", "Ущерб составил 1,5 миллиона рублей.", True),
+        ("SpaceX valued at $1.78tn", "Оценка SpaceX — 1,78 трлн долларов.", True),
+        ("Banks lost $250bn", "Банки потеряли 250 млрд долларов.", True),
+        ("Banks lost $250bn", "Банки потеряли 250 млн долларов.", False),
+    ],
+)
+def test_multiplier_is_checked_with_the_number(monkeypatch, fact_text, sentence, ok):
+    facts_ = [dict(FACTS[1], claim_id="c8", text=fact_text, evidence="x", numbers=[])]
+    fake_model(monkeypatch, *[response((sentence, ["c8"]))] * synthesis.MAX_GENERATION_RETRIES)
+    result = synthesis.generate_render(None, "e1", facts_, "summary_30s")
+    assert (result is not None) == ok
+
+
+def test_publication_time_is_shown_to_the_model():
+    from datetime import datetime, timezone
+    fact = dict(FACTS[1], published_at=datetime(2026, 11, 7, 19, 21, tzinfo=timezone.utc))
+    assert "опубликовано=07.11 19:21 UTC" in synthesis._format_facts([fact])
