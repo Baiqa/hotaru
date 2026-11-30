@@ -49,7 +49,7 @@ _PROMPT_TEMPLATES = {
 #  3) обычное целое или десятичное «4,8» / «4.8».
 _NUMBER_RE = re.compile(
     r"(?<![\d.,])(?:"
-    r"(\d{1,2}):(\d{2})(?!\d)"
+    r"(\d{1,3}):(\d{1,3})(?!\d)"  # и счёт «2:1»: раньше он разбирался как 2 и 1 по отдельности
     r"|(\d{1,3}(?:[    ]\d{3})+(?!\d)(?:[.,]\d+)?)"
     r"|(\d+(?:[.,]\d+)?)"
     r")"
@@ -353,11 +353,13 @@ def generate_render(
             kept_sentences.append(sentence.text)
             kept_claim_ids.append(cited)
 
-        if kept_sentences and len(kept_sentences) > best_len:
-            best = ("\n".join(kept_sentences), kept_claim_ids, model_used)
-            best_len = len(kept_sentences)
+        current = ("\n".join(kept_sentences), kept_claim_ids, model_used)
         if kept_sentences and not rejected:
-            return best
+            # Чистая попытка без отброшенных предложений побеждает при равной длине: в ней мог
+            # вернуться главный факт (ревью 2026-11-30 нашло, что раньше возвращалась первая).
+            return current if len(kept_sentences) >= best_len else best
+        if kept_sentences and len(kept_sentences) > best_len:
+            best, best_len = current, len(kept_sentences)
         # Отброшенное предложение часто несёт главный факт события (пробный прогон 2026-11-30:
         # «пожар на 1,5 тыс. кв. м» и «финал 34:33» выпадали из-за близости к заголовку) —
         # повторяем генерацию, показав модели, что и почему отброшено. Лучший результат

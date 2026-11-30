@@ -202,3 +202,17 @@ def test_number_formatting_drops_trailing_zero():
 @pytest.mark.parametrize("raw", ['{"sentences": [{"text": "a", "claim_ids": ["c1"]}]}', '[{"text": "a", "claim_ids": ["c1"]}]', '{"text": "a", "claim_ids": ["c1"]}'])
 def test_parser_accepts_all_shapes_groq_returns(raw):
     assert synthesis._parse_synthesis_json(raw).sentences[0].claim_ids == ["c1"]
+
+
+def test_one_digit_score_is_a_pair(monkeypatch):
+    facts = [dict(FACTS[1], claim_id="c7", text="Матч завершился со счетом 2:1", evidence="x", numbers=[])]
+    fake_model(monkeypatch, *[response(("Матч закончился со счетом 1:2.", ["c7"]))] * synthesis.MAX_GENERATION_RETRIES)
+    assert synthesis.generate_render(None, "e1", facts, "summary_30s") is None
+
+
+def test_clean_retry_of_equal_length_wins(monkeypatch):
+    first = response(("Ставка 17%.", ["c1"]), ("Решение в пятницу.", ["c2"]))
+    second = response(("Ставка 16,5%.", ["c1"]))
+    fake_model(monkeypatch, first, second)
+    body, _, _ = synthesis.generate_render(None, "e1", FACTS, "summary_30s")
+    assert body == "Ставка 16,5%."
