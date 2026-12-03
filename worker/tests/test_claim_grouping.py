@@ -48,3 +48,38 @@ def test_group_claim_records_updates(monkeypatch):
     claim = {"id": "c", "text": "погибли 6", "evidence": "y", "embedding": [1.0, 0.0]}
     assert claim_grouping.group_claim(None, None, claim, "e") == "updates"
     assert added == ["updates"]
+
+
+def _scripted(monkeypatch, answers):
+    prompts = []
+
+    def fake_call(client, model, prompt):
+        prompts.append(prompt)
+        return answers[len(prompts) - 1]
+
+    monkeypatch.setattr(claim_grouping, "_call_model", fake_call)
+    monkeypatch.setattr(claim_grouping.quota, "gemini_dead_this_run", lambda: False)
+    return prompts
+
+
+PAIR = ({"text": "в супермаркетах нагрели до 50", "evidence": "a"}, {"text": "в службе крови нагрели до 110", "evidence": "b"})
+
+
+def test_contradiction_is_verified_and_can_be_overturned(monkeypatch):
+    R = claim_grouping.Relation
+    prompts = _scripted(monkeypatch, [R.CONTRADICTS, R.DIFFERENT])
+    assert claim_grouping._classify_relation(None, *PAIR) is R.DIFFERENT
+    assert len(prompts) == 2 and "Проверка противоречия" in prompts[1]
+
+
+def test_confirmed_contradiction_stays(monkeypatch):
+    R = claim_grouping.Relation
+    _scripted(monkeypatch, [R.CONTRADICTS, R.CONTRADICTS])
+    assert claim_grouping._classify_relation(None, *PAIR) is R.CONTRADICTS
+
+
+def test_other_answers_are_not_verified(monkeypatch):
+    R = claim_grouping.Relation
+    prompts = _scripted(monkeypatch, [R.UPDATES])
+    assert claim_grouping._classify_relation(None, *PAIR) is R.UPDATES
+    assert len(prompts) == 1

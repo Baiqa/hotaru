@@ -30,6 +30,7 @@ CANDIDATE_TRIES = 3
 
 _PROMPT_PATH = Path(__file__).resolve().parents[3] / "prompts" / "claim_relation_classify.txt"
 _PROMPT_TEMPLATE = _PROMPT_PATH.read_text(encoding="utf-8")
+_VERIFY_TEMPLATE = (_PROMPT_PATH.parent / "claim_contradiction_verify.txt").read_text(encoding="utf-8")
 
 
 class Relation(enum.Enum):
@@ -115,7 +116,21 @@ def _format_published(value) -> str:
 
 
 def _classify_relation(client: genai.Client, candidate: dict, new_claim: dict) -> Relation:
-    prompt = _PROMPT_TEMPLATE.format(
+    """Связь двух фактов. Ответ contradicts перепроверяется вторым, узким запросом
+    (prompts/claim_contradiction_verify.txt): замер 2026-12-01 на 99 размеченных парах дал
+    14 ложных contradicts из 15 — в основном разные показатели, объекты или моменты одного
+    события. Второй запрос нужен только для этих ~15% ответов."""
+    relation = _ask_relation(client, _PROMPT_TEMPLATE, candidate, new_claim)
+    if relation is not Relation.CONTRADICTS:
+        return relation
+    verified = _ask_relation(client, _VERIFY_TEMPLATE, candidate, new_claim)
+    if verified is not Relation.CONTRADICTS:
+        logger.info("противоречие не подтвердилось при перепроверке: %s", verified.value)
+    return verified
+
+
+def _ask_relation(client: genai.Client, template: str, candidate: dict, new_claim: dict) -> Relation:
+    prompt = template.format(
         text_a=candidate["text"], evidence_a=candidate["evidence"],
         source_a=candidate.get("source_name") or "источник неизвестен",
         published_a=_format_published(candidate.get("published_at")),
