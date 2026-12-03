@@ -65,7 +65,15 @@ def _scripted(monkeypatch, answers):
 PAIR = ({"text": "в супермаркетах нагрели до 50", "evidence": "a"}, {"text": "в службе крови нагрели до 110", "evidence": "b"})
 
 
+def test_contradictions_disabled_become_different_without_second_call(monkeypatch):
+    R = claim_grouping.Relation
+    prompts = _scripted(monkeypatch, [R.CONTRADICTS])
+    assert claim_grouping._classify_relation(None, *PAIR) is R.DIFFERENT
+    assert len(prompts) == 1
+
+
 def test_contradiction_is_verified_and_can_be_overturned(monkeypatch):
+    monkeypatch.setattr(claim_grouping, "CONTRADICTIONS_ENABLED", True)
     R = claim_grouping.Relation
     prompts = _scripted(monkeypatch, [R.CONTRADICTS, R.DIFFERENT])
     assert claim_grouping._classify_relation(None, *PAIR) is R.DIFFERENT
@@ -73,6 +81,7 @@ def test_contradiction_is_verified_and_can_be_overturned(monkeypatch):
 
 
 def test_confirmed_contradiction_stays(monkeypatch):
+    monkeypatch.setattr(claim_grouping, "CONTRADICTIONS_ENABLED", True)
     R = claim_grouping.Relation
     _scripted(monkeypatch, [R.CONTRADICTS, R.CONTRADICTS])
     assert claim_grouping._classify_relation(None, *PAIR) is R.CONTRADICTS

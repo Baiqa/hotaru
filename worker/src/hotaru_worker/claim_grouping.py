@@ -28,6 +28,14 @@ HIGH_THRESHOLD = 0.80
 LOW_THRESHOLD = 0.55
 CANDIDATE_TRIES = 3
 
+# Противоречия выключены (решение пользователя 2026-12-03): с двойной проверкой на 99 размеченных
+# парах осталось 4 ложных contradicts и 0 из 2 настоящих найдено — в фактах не хватает контекста
+# (какая область, какое соревнование). Любой ответ contradicts считается different: факты остаются
+# раздельными, в тексте нет ложного «источники расходятся». Включать, когда извлечение фактов
+# будет хранить больше контекста или появится более сильная модель — и только после замера
+# (tmp/core-cycle/eval_classifier.py).
+CONTRADICTIONS_ENABLED = False
+
 _PROMPT_PATH = Path(__file__).resolve().parents[3] / "prompts" / "claim_relation_classify.txt"
 _PROMPT_TEMPLATE = _PROMPT_PATH.read_text(encoding="utf-8")
 _VERIFY_TEMPLATE = (_PROMPT_PATH.parent / "claim_contradiction_verify.txt").read_text(encoding="utf-8")
@@ -123,6 +131,8 @@ def _classify_relation(client: genai.Client, candidate: dict, new_claim: dict) -
     relation = _ask_relation(client, _PROMPT_TEMPLATE, candidate, new_claim)
     if relation is not Relation.CONTRADICTS:
         return relation
+    if not CONTRADICTIONS_ENABLED:
+        return Relation.DIFFERENT
     verified = _ask_relation(client, _VERIFY_TEMPLATE, candidate, new_claim)
     if verified is not Relation.CONTRADICTS:
         logger.info("противоречие не подтвердилось при перепроверке: %s", verified.value)
