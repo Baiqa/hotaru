@@ -1,0 +1,74 @@
+name: project-status
+
+# Трекер задач (docs/project/README.md).
+# - На любом пуше и PR: tasks.toml должен быть корректным (иначе красный job);
+#   предупреждение, если код изменён, а трекер нет.
+# - На пуше в master: пересобрать docs/project/STATUS.md и закоммитить, чтобы хронология
+#   и статистика всегда совпадали с репозиторием.
+# Секретов не использует, внешнего кода не запускает — только скрипт из репозитория.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-status-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # история нужна для хронологии
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Проверка tasks.toml
+        run: |
+          rc=0; python3 scripts/project_status.py --check || rc=$?
+          if [ "$rc" = 2 ]; then
+            echo "::warning title=Трекер::STATUS.md устарел — запустите python3 scripts/project_status.py (на master пересоберётся сам)"
+          elif [ "$rc" != 0 ]; then exit "$rc"; fi
+      - name: Код изменён без трекера?
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          BEFORE: ${{ github.event.before || github.event.pull_request.base.sha }}
+          AFTER: ${{ github.sha }}
+        run: |
+          if [ -z "$BEFORE" ] || ! git cat-file -e "$BEFORE" 2>/dev/null; then exit 0; fi
+          files=$(git diff --name-only "$BEFORE" "$AFTER")
+          code=$(echo "$files" | grep -Ev '^(docs/|tmp/|README|CLAUDE)' || true)
+          if [ -n "$code" ] && ! echo "$files" | grep -q '^docs/project/tasks.toml$'; then
+            echo "::warning title=Трекер::Код изменён, а docs/project/tasks.toml нет. Обновите статус задачи (CLAUDE.MD §9)."
+          fi
+
+  update:
+    needs: check
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Пересобрать STATUS.md
+        run: python3 scripts/project_status.py
+      - name: Закоммитить, если изменился
+        run: |
+          if git diff --quiet docs/project/STATUS.md; then echo "STATUS.md актуален"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/project/STATUS.md
+          git commit -m "Трекер: автообновление STATUS.md"
+          git push

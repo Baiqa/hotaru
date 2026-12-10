@@ -1,0 +1,469 @@
+# Трекер задач проекта Hotaru — источник правды.
+# Правила ведения: docs/project/README.md. Отчёт строится в docs/project/STATUS.md:
+#   python3 scripts/project_status.py
+#
+# Статусы: todo | in_progress | waiting | done | cancelled
+# Даты пишутся без кавычек: 2026-12-10.
+# Смену статуса, названия, направления и ожидания в log НЕ записывать: её видно из истории git.
+# log — только для заметок и бэкфилла прошлого.
+
+[meta]
+focus = """
+**Этапы 0–2 закрыты, 3–5 сделаны в объёме MVP.** Сейчас идёт план **P0 «Исправления после аудита»**:
+фазы 1–4 готовы, фаза 5 (бюджет LLM) и фаза 6 (пересборка событий за 7 дней) не доведены — упёрлись в дневную
+квоту Gemini (состояние на 16.11.2026). Расписание `pipeline.yml` отключено с 17.11.2026, обработка идёт локально.
+
+**Следующий шаг:** довести пересборку (T-029) → включить расписание (T-045) → фронт с честными цифрами (T-030).
+**Блокеры от владельца:** срок хранения текстов (T-031), формулировка §1 спецификации (T-034), порог тревоги серой зоны (T-035).
+"""
+
+# ---------------------------------------------------------------- направления
+# Состояние направления считается автоматически по его задачам.
+
+[[stage]]
+id = "E0"
+title = "Этап 0 — Скелет"
+goal = "Статьи собираются и видны в приложении"
+
+[[stage]]
+id = "E1"
+title = "Этап 1 — События"
+goal = "Статьи об одном событии схлопываются в одну карточку"
+
+[[stage]]
+id = "E2"
+title = "Этап 2 — Факты и синтез"
+goal = "У события свой текст с атрибуцией"
+
+[[stage]]
+id = "E3"
+title = "Этап 3 — Числа и графики"
+goal = "Цифры в тексте становятся графиками с контекстом"
+
+[[stage]]
+id = "E4"
+title = "Этап 4 — Сюжеты и таймлайн"
+goal = "Видно развитие истории, а не отдельные события"
+
+[[stage]]
+id = "E5"
+title = "Этап 5 — Расхождения и подачи"
+goal = "Кто что сообщил и в чём источники не сходятся"
+
+[[stage]]
+id = "E6"
+title = "Этап 6 — Граф и персонализация"
+goal = "Режим «исследовать», подписки, Android"
+
+[[stage]]
+id = "P0"
+title = "P0 — Исправления после аудита"
+goal = "План tmp/plans/p0-ispravleniya-posle-audita.md"
+
+[[stage]]
+id = "INF"
+title = "Инфраструктура и документация"
+goal = "Запуск, хостинг, админка, документы, процесс"
+
+# ---------------------------------------------------------------- задачи
+
+[[task]]
+id = "T-001"
+title = "Скелет: схема sources/articles, сбор RSS + trafilatura, дедупликация, список статей"
+stage = "E0"
+status = "done"
+created = 2026-10-19
+closed = 2026-10-19
+commits = ["c30e4a9"]
+
+[[task]]
+id = "T-002"
+title = "События: сущности, эмбеддинги, скоринг, два порога + LLM серой зоны"
+stage = "E1"
+status = "done"
+created = 2026-09-27
+closed = 2026-10-19
+plan = "tmp/plans/etap1-porogi-events.md"
+commits = ["c30e4a9"]
+
+[[task]]
+id = "T-003"
+title = "B-Cubed разметка 250 статей и оценка кластеризации"
+stage = "E1"
+status = "done"
+created = 2026-10-19
+closed = 2026-10-19
+plan = "tmp/plans/etap1-bcubed-eval.md"
+notes = "Precision 0.927 / recall 0.897 — критерий §5 (> 0.8) выполнен."
+
+[[task]]
+id = "T-004"
+title = "Калибровка кластеризации по найденным кейсам (over-merge Habr, false-split, нижний порог)"
+stage = "E1"
+status = "done"
+created = 2026-10-19
+closed = 2026-10-19
+plan = "tmp/plans/etap1-kalibrovka-po-keisam.md"
+notes = "LOWER_THRESHOLD снижен до 0.38."
+
+[[task]]
+id = "T-005"
+title = "Фоновые слияние и разделение событий"
+stage = "E1"
+status = "done"
+created = 2026-10-19
+closed = 2026-11-12
+commits = ["c30e4a9", "e4c6394"]
+log = [
+  { date = 2026-11-12, text = "Обход событий от свежих к старым" },
+]
+
+[[task]]
+id = "T-006"
+title = "Извлечение фактов (claims) с evidence-барьером"
+stage = "E2"
+status = "done"
+created = 2026-10-26
+closed = 2026-10-26
+commits = ["f483122"]
+
+[[task]]
+id = "T-007"
+title = "Группировка дублирующихся фактов (claim_groups), три корзины"
+stage = "E2"
+status = "done"
+created = 2026-10-26
+closed = 2026-11-04
+commits = ["03e4877"]
+
+[[task]]
+id = "T-008"
+title = "Синтез текста события (renders) с пост-проверкой"
+stage = "E2"
+status = "done"
+created = 2026-11-04
+closed = 2026-11-04
+commits = ["f8081cf"]
+
+[[task]]
+id = "T-009"
+title = "Фронт: текст события, источник по нажатию на предложение"
+stage = "E2"
+status = "done"
+created = 2026-11-04
+closed = 2026-11-05
+commits = ["af95c2a"]
+
+[[task]]
+id = "T-010"
+title = "MVP: числа → графики, ряды World Bank"
+stage = "E3"
+status = "done"
+created = 2026-11-05
+closed = 2026-11-05
+commits = ["af95c2a"]
+
+[[task]]
+id = "T-011"
+title = "Исторические ряды Нацбанка РК, Бюро нацстатистики и FRED"
+stage = "E3"
+status = "todo"
+created = 2026-11-05
+notes = "Сейчас загружается только World Bank (§3.5 спецификации)."
+
+[[task]]
+id = "T-012"
+title = "Сюжеты и вертикальный таймлайн"
+stage = "E4"
+status = "done"
+created = 2026-11-07
+closed = 2026-11-07
+commits = ["36707bc"]
+
+[[task]]
+id = "T-013"
+title = "Исправление привязки к сюжетам: последние K событий вместо центроида, порог 0.78"
+stage = "E4"
+status = "done"
+created = 2026-11-07
+closed = 2026-11-07
+plan = "tmp/plans/etap4-ispravlenie-syuzhetov.md"
+
+[[task]]
+id = "T-014"
+title = "Связи событий event_links: тип и evidence"
+stage = "E4"
+status = "todo"
+created = 2026-11-07
+
+[[task]]
+id = "T-015"
+title = "«Что нового с прошлого раза»: диф по фактам с последнего визита"
+stage = "E4"
+status = "todo"
+created = 2026-11-07
+
+[[task]]
+id = "T-016"
+title = "Проверить критерий: сюжет из 20+ событий читается на телефоне без горизонтального скролла"
+stage = "E4"
+status = "todo"
+created = 2026-11-07
+
+[[task]]
+id = "T-017"
+title = "Экран «одно событие — разные подачи», матрица «какой факт кто упомянул»"
+stage = "E5"
+status = "done"
+created = 2026-11-05
+closed = 2026-11-05
+commits = ["9643e57"]
+
+[[task]]
+id = "T-018"
+title = "Барометр расхождений: разброс тона между изданиями"
+stage = "E5"
+status = "todo"
+created = 2026-11-05
+
+[[task]]
+id = "T-019"
+title = "Силовой граф связей как режим «исследовать»"
+stage = "E6"
+status = "todo"
+created = 2026-10-19
+
+[[task]]
+id = "T-020"
+title = "Подписка на сущность, уведомления о новом в сюжете"
+stage = "E6"
+status = "todo"
+created = 2026-10-19
+
+[[task]]
+id = "T-021"
+title = "Календарь запланированных событий по сюжету"
+stage = "E6"
+status = "todo"
+created = 2026-10-19
+
+[[task]]
+id = "T-022"
+title = "Скроллителлинг для главной истории дня"
+stage = "E6"
+status = "todo"
+created = 2026-10-19
+
+[[task]]
+id = "T-023"
+title = "Capacitor-сборка под Android, push"
+stage = "E6"
+status = "todo"
+created = 2026-10-19
+
+[[task]]
+id = "T-024"
+title = "P0 ф.1: закрыть полный текст статей от анонима"
+stage = "P0"
+status = "done"
+created = 2026-11-12
+closed = 2026-11-12
+plan = "tmp/plans/p0-ispravleniya-posle-audita.md"
+commits = ["1222844"]
+
+[[task]]
+id = "T-025"
+title = "P0 ф.2: единый workflow и журнал запусков"
+stage = "P0"
+status = "in_progress"
+created = 2026-11-12
+plan = "tmp/plans/p0-ispravleniya-posle-audita.md"
+commits = ["3eecf1a"]
+blocked_by = ["T-045"]
+notes = "Код готов 12.11; критерий «24 часа без сбоев» проверяется после включения расписания."
+
+[[task]]
+id = "T-026"
+title = "P0 ф.3: точные даты публикации, кодировка страниц без charset"
+stage = "P0"
+status = "done"
+created = 2026-11-12
+closed = 2026-11-15
+commits = ["188b238"]
+
+[[task]]
+id = "T-027"
+title = "P0 ф.4: нормализация сущностей, IDF-Жаккар, лимит события"
+stage = "P0"
+status = "done"
+created = 2026-11-12
+closed = 2026-11-16
+commits = ["89314d7"]
+
+[[task]]
+id = "T-028"
+title = "P0 ф.5: бюджет LLM — очереди, приоритеты, пакетные запросы"
+stage = "P0"
+status = "in_progress"
+created = 2026-11-12
+commits = ["0a398af"]
+notes = "Код готов 16.11. Пакеты серой зоны выключены: согласие 81,8% при пороге 90%. Критерии «впятеро меньше запросов» не подтверждены."
+
+[[task]]
+id = "T-029"
+title = "P0 ф.6: пересборка событий за 7 дней"
+stage = "P0"
+status = "in_progress"
+created = 2026-11-12
+commits = ["4ac71d9"]
+notes = "На 16.11: удаление выполнено, остались 1726 статей без события и 3078 без эмбеддинга (квота), merge-events и пересборка сюжетов."
+log = [
+  { date = 2026-11-16, text = "Удаление окна выполнено с подтверждения владельца, кластеризация упёрлась в дневную квоту" },
+]
+
+[[task]]
+id = "T-030"
+title = "P0 ф.7: фронт — честные цифры («N статей от M изданий») и порядок на главной"
+stage = "P0"
+status = "todo"
+created = 2026-11-12
+
+[[task]]
+id = "T-031"
+title = "P0 ф.8: размер БД — удалить лишний индекс, очистка старых текстов"
+stage = "P0"
+status = "waiting"
+created = 2026-11-12
+waiting_for = "Решение владельца: срок хранения полных текстов (предложено 14 дней)"
+waiting_since = 2026-11-12
+
+[[task]]
+id = "T-032"
+title = "P0 ф.9: мониторинг и оповещения по pipeline_runs и очередям"
+stage = "P0"
+status = "todo"
+created = 2026-11-12
+
+[[task]]
+id = "T-033"
+title = "P1: донастройка кластеризации — одно издание в событии, штраф за одинаковое время, ультракороткие пары"
+stage = "P0"
+status = "todo"
+created = 2026-11-16
+notes = "Найдено ручным просмотром крупнейших событий в фазе 6."
+
+[[task]]
+id = "T-034"
+title = "Противоречие §1 спецификации («не переписывает статьи») и текстов одиночных событий"
+stage = "P0"
+status = "waiting"
+created = 2026-11-12
+waiting_for = "Владелец: переписать §1 спецификации; оценка правового риска до публичного запуска"
+waiting_since = 2026-11-12
+
+[[task]]
+id = "T-035"
+title = "Порог тревоги монитора по доле серой зоны (сейчас 25%)"
+stage = "P0"
+status = "waiting"
+created = 2026-11-10
+plan = "tmp/plans/seraya-zona-nagruzka.md"
+waiting_for = "Решение владельца: оставить 25% как сигнал «квоты съедены» или перенести на 80%"
+waiting_since = 2026-11-10
+
+[[task]]
+id = "T-036"
+title = "Серая зона: CANDIDATE_TRIES 3 → 2, третий уровень gemini-3.5-flash-lite"
+stage = "P0"
+status = "done"
+created = 2026-11-10
+closed = 2026-11-10
+plan = "tmp/plans/seraya-zona-nagruzka.md"
+commits = ["82bfb36", "88e48d8"]
+
+[[task]]
+id = "T-037"
+title = "Тексты ТАСС, Al Jazeera, NPR: trafilatura отбрасывает содержимое"
+stage = "P0"
+status = "todo"
+created = 2026-11-12
+notes = "Страницы отдают HTTP 200, это сбой извлечения на нашей стороне."
+
+[[task]]
+id = "T-038"
+title = "GitHub Actions: запуск воркера по расписанию, бесплатный хостинг"
+stage = "INF"
+status = "done"
+created = 2026-11-07
+closed = 2026-11-07
+commits = ["ffe451f"]
+
+[[task]]
+id = "T-039"
+title = "Устойчивость к квотам: Groq как запасной провайдер, быстрый отказ, таймауты"
+stage = "INF"
+status = "done"
+created = 2026-11-05
+closed = 2026-11-10
+commits = ["4330328", "f884cba", "2ca023e", "7118c5d", "3e45563", "f35b9c0", "5b12fbb", "83638e8"]
+
+[[task]]
+id = "T-040"
+title = "PWA: манифест, иконки, Service Worker с оффлайн-кешем, safe area"
+stage = "INF"
+status = "done"
+created = 2026-11-10
+closed = 2026-11-10
+commits = ["eda92eb"]
+
+[[task]]
+id = "T-041"
+title = "Админ-страница /admin: воронка, здоровье шагов, качество, источники"
+stage = "INF"
+status = "done"
+created = 2026-11-17
+closed = 2026-11-18
+plan = "tmp/plans/admin-dashboard.md"
+commits = ["3c359b8"]
+
+[[task]]
+id = "T-042"
+title = "Документация: README, ERD, RBAC, ADR"
+stage = "INF"
+status = "done"
+created = 2026-11-18
+closed = 2026-11-18
+commits = ["0b296a9", "b61332e", "2298659", "f0c158f"]
+
+[[task]]
+id = "T-043"
+title = "Фронт: тёмная тема"
+stage = "INF"
+status = "done"
+created = 2026-11-18
+closed = 2026-11-18
+commits = ["d931e42"]
+
+[[task]]
+id = "T-044"
+title = "Удалить запасные collect.yml и llm.yml после суток стабильной работы pipeline.yml"
+stage = "INF"
+status = "todo"
+created = 2026-11-12
+blocked_by = ["T-025"]
+
+[[task]]
+id = "T-045"
+title = "Включить расписание pipeline.yml (отключено с 17.11.2026)"
+stage = "INF"
+status = "todo"
+created = 2026-11-17
+blocked_by = ["T-029"]
+
+[[task]]
+id = "T-046"
+title = "Трекер задач и история проекта (docs/project)"
+stage = "INF"
+status = "done"
+created = 2026-12-10
+closed = 2026-12-10
