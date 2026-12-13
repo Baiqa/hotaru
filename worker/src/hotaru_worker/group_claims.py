@@ -99,6 +99,8 @@ def run_once() -> dict:
                         stats["confirmed"] += 1
                     elif outcome == "contradicts":
                         stats["contradicted"] += 1
+                    elif outcome == "updates":
+                        stats["updated"] = stats.get("updated", 0) + 1
             consecutive_failures = 0
             if quota_died_mid_run:
                 stats["skipped_quota_exhausted"] = True

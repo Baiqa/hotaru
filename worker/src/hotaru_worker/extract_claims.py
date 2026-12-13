@@ -25,6 +25,11 @@ def _add_arguments(parser) -> None:
         help="multi — статьи свежих событий с 2+ изданиями; rest — остальные свежие; all — обе группы",
     )
     parser.add_argument(
+        "--one-per-outlet",
+        action="store_true",
+        help="не больше одной статьи от издания в событии (экономия квоты при разборе накопленного)",
+    )
+    parser.add_argument(
         "--max-items",
         type=int,
         default=None,
@@ -43,8 +48,9 @@ def run_once() -> dict:
     client = genai.Client(http_options=types.HttpOptions(timeout=_HTTP_TIMEOUT_MS))
     scope = getattr(runlog.args(), "scope", "all")
     max_items = getattr(runlog.args(), "max_items", None)
+    one_per_outlet = bool(getattr(runlog.args(), "one_per_outlet", False))
 
-    stats = {"scope": scope, "processed": 0, "claims_found": 0, "skipped_llm_unavailable": 0}
+    stats = {"scope": scope, "one_per_outlet": one_per_outlet, "fresh_days": db.QUEUE_FRESH_DAYS, "processed": 0, "claims_found": 0, "skipped_llm_unavailable": 0}
     failed_this_run: list = []
 
     # Новое соединение на каждый батч — тот же урок, что в extract_entities.py и
@@ -56,7 +62,9 @@ def run_once() -> dict:
                 batch_size = BATCH_SIZE if max_items is None else min(BATCH_SIZE, max_items - stats["processed"])
                 if batch_size <= 0:
                     break
-                batch = db.articles_missing_claims(conn, batch_size, scope, exclude=failed_this_run)
+                batch = db.articles_missing_claims(
+                    conn, batch_size, scope, exclude=failed_this_run, one_per_outlet=one_per_outlet
+                )
                 if not batch:
                     break
                 made_progress = False

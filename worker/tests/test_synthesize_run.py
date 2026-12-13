@@ -34,6 +34,7 @@ class Env:
         monkeypatch.setattr(runlog, "out_of_time", lambda: False)
         monkeypatch.setattr(db, "events_missing_render", self.missing)
         monkeypatch.setattr(db, "event_facts_for_synthesis", lambda conn, eid: [{"claim_id": "c"}])
+        monkeypatch.setattr(db, "event_originals", lambda conn, eid: (["оригинал"], {2026}))
         monkeypatch.setattr(synthesis, "generate_render", self.generate)
         monkeypatch.setattr(db, "save_render", lambda conn, eid, fmt, lang, body, model, claims: self.saved.append((eid, fmt, model)))
         monkeypatch.setattr(db, "record_render_result", lambda conn, eid, ok: self.recorded.append((eid, ok)))
@@ -42,7 +43,8 @@ class Env:
         self.fetches += 1
         return [e for e in self.queue if e["id"] not in (exclude or []) and e["id"] not in self.done][:limit]
 
-    def generate(self, client, event_id, facts, format):
+    def generate(self, client, event_id, facts, format, originals=None, allowed_years=None):
+        assert originals == ["оригинал"] and allowed_years == {2026}
         self.generated.append((event_id, format))
         outcome = self.outcomes.get(event_id, ("текст", [["c"]], "model-x"))
         if isinstance(outcome, Exception):
@@ -140,3 +142,27 @@ def test_only_permanent_client_errors_count_against_an_article(code, permanent):
 
     assert extract_claims._is_permanent_error(api_error(code)) is permanent
     assert extract_claims._is_permanent_error(httpx.ConnectError("x")) is False
+
+
+def test_rerender_dry_run_writes_file_not_db(monkeypatch, tmp_path):
+    env = Env(monkeypatch, [], {"e2": None})
+    out = tmp_path / "dry.jsonl"
+    stats = synthesize.run_for_events(["e1", "e2"], str(out))
+    lines = [__import__("json").loads(l) for l in out.read_text(encoding="utf-8").splitlines()]
+    assert [l["event_id"] for l in lines] == ["e1", "e2"]
+    assert lines[0]["body"] == "текст" and lines[1]["body"] is None
+    assert env.saved == [] and env.recorded == []
+    assert stats["renders_written"] == 1 and stats["failed_generation"] == 1
+
+
+def test_rerender_keeps_old_text_when_new_fails(monkeypatch):
+    env = Env(monkeypatch, [], {"e2": None})
+    synthesize.run_for_events(["e1", "e2"])
+    assert env.saved == [("e1", "summary_30s", "model-x")]  # e2 не перезаписан
+    assert env.recorded == [("e1", True)]
+
+
+def test_rerender_stops_on_quota_wall(monkeypatch):
+    env = Env(monkeypatch, [], {"e1": api_error(429)})
+    stats = synthesize.run_for_events(["e1", "e2"])
+    assert stats.get("skipped_quota_exhausted") and env.generated == [("e1", "summary_30s")]  # e2 не тронут

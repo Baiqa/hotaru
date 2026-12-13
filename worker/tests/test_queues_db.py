@@ -192,3 +192,175 @@ def test_embeddings_and_grouping_only_for_fresh_multi_source_events(conn):
     to_embed = {c["id"] for c in db.claims_missing_embedding(conn, 100_000)}
     assert set(by_event[multi]) <= to_embed
     assert not set(by_event[single]) & to_embed
+
+
+# --- окно свежести и «одна статья от издания» (разбор накопленного) -------------
+
+
+def test_fresh_days_default_and_env_override(monkeypatch):
+    monkeypatch.delenv("HOTARU_QUEUE_FRESH_DAYS", raising=False)
+    assert db._queue_fresh_days() == 3
+    monkeypatch.setenv("HOTARU_QUEUE_FRESH_DAYS", "20")
+    assert db._queue_fresh_days() == 20
+    monkeypatch.setenv("HOTARU_QUEUE_FRESH_DAYS", "  ")
+    assert db._queue_fresh_days() == 3
+    for bad in ("0", "-5", "abc", "1000", "2.5"):
+        monkeypatch.setenv("HOTARU_QUEUE_FRESH_DAYS", bad)
+        with pytest.raises(ValueError):
+            db._queue_fresh_days()
+
+
+def test_wider_fresh_window_brings_old_multi_event_into_every_queue(conn, monkeypatch):
+    event_id = make_event(conn, sources=2, age_days=10, claim=False)
+    with conn.cursor() as cur:
+        cur.execute("select article_id from event_articles where event_id = %s", (event_id,))
+        members = [r["article_id"] for r in cur.fetchall()]
+    assert not any(a in article_ids(conn, "multi") for a in members)
+    monkeypatch.setattr(db, "QUEUE_FRESH_DAYS", 20)
+    assert all(a in article_ids(conn, "multi") for a in members)
+    # событие с фактами попадает в очередь синтеза только при широком окне
+    with_claims = make_event(conn, sources=2, age_days=10)
+    assert with_claims in queue_ids(conn)
+    monkeypatch.setattr(db, "QUEUE_FRESH_DAYS", 3)
+    assert with_claims not in queue_ids(conn)
+
+
+def _add_to_event(conn, article_id, event_id):
+    with conn.cursor() as cur:
+        cur.execute("insert into event_articles (article_id, event_id) values (%s, %s)", (article_id, event_id))
+
+
+def _one_per_outlet_ids(conn):
+    return {a["id"] for a in db.articles_missing_claims(conn, 100_000, "multi", one_per_outlet=True)}
+
+
+def test_one_per_outlet_takes_a_single_pending_article_per_source_in_event(conn):
+    event_id = make_event(conn, sources=2, claim=False)
+    source = make_source(conn)
+    first = make_article(conn, source, 0.2, claim=False)
+    second = make_article(conn, source, 0.2, claim=False)
+    _add_to_event(conn, first, event_id)
+    _add_to_event(conn, second, event_id)
+    ids = _one_per_outlet_ids(conn)
+    assert min(first, second) in ids and max(first, second) not in ids
+    # без флага берутся обе
+    assert {first, second} <= {a["id"] for a in db.articles_missing_claims(conn, 100_000, "multi")}
+
+
+def test_one_per_outlet_skips_article_when_outlet_already_has_facts_in_event(conn):
+    event_id = make_event(conn, sources=2, claim=False)
+    source = make_source(conn)
+    covered = make_article(conn, source, 0.2, claim=True)
+    pending = make_article(conn, source, 0.2, claim=False)
+    _add_to_event(conn, covered, event_id)
+    _add_to_event(conn, pending, event_id)
+    assert pending not in _one_per_outlet_ids(conn)
+
+
+def test_one_per_outlet_outlet_with_zero_facts_is_not_covered(conn):
+    event_id = make_event(conn, sources=2, claim=False)
+    source = make_source(conn)
+    empty = make_article(conn, source, 0.2, claim=False)
+    pending = make_article(conn, source, 0.2, claim=False)
+    _add_to_event(conn, empty, event_id)
+    _add_to_event(conn, pending, event_id)
+    with conn.cursor() as cur:
+        cur.execute("update articles set claims_extracted_at = now() where id = %s", (empty,))
+    assert pending in _one_per_outlet_ids(conn)
+
+
+def test_one_per_outlet_does_not_mix_events(conn):
+    source = make_source(conn)
+    first_event = make_event(conn, sources=2, claim=False)
+    second_event = make_event(conn, sources=2, claim=False)
+    a = make_article(conn, source, 0.2, claim=True)
+    b = make_article(conn, source, 0.2, claim=False)
+    _add_to_event(conn, a, first_event)
+    _add_to_event(conn, b, second_event)
+    assert b in _one_per_outlet_ids(conn)
+
+
+def test_require_grouped_holds_multi_events_until_all_claims_are_grouped(conn, monkeypatch):
+    multi = make_event(conn, sources=2)
+    single = make_event(conn, sources=1)
+    assert multi in queue_ids(conn) and single in queue_ids(conn)  # без флага — как раньше
+    monkeypatch.setenv("HOTARU_SYNTH_REQUIRE_GROUPED", "1")
+    ids = queue_ids(conn)
+    assert multi not in ids  # факты ещё без групп
+    assert single in ids  # одиночные события не группируются, их флаг не касается
+
+    with conn.cursor() as cur:
+        cur.execute(
+            "select c.id, ea.event_id, a.source_id from claims c join event_articles ea on ea.article_id = c.article_id "
+            "join articles a on a.id = c.article_id where ea.event_id = %s",
+            (multi,),
+        )
+        claim_rows = cur.fetchall()
+        cur.execute("insert into claim_groups (event_id, bucket) values (%s, 'unique') returning id", (multi,))
+        group_id = cur.fetchone()["id"]
+        grouped = claim_rows[0]["id"]
+        cur.execute(
+            "insert into claim_group_members (claim_group_id, claim_id, relation, similarity_score) values (%s, %s, 'confirms', 0.9)",
+            (group_id, grouped),
+        )
+    assert multi not in queue_ids(conn)  # сгруппирован только один факт из двух
+    with conn.cursor() as cur:
+        cur.execute(
+            "insert into claim_group_members (claim_group_id, claim_id, relation, similarity_score) values (%s, %s, 'confirms', 0.9)",
+            (group_id, claim_rows[1]["id"]),
+        )
+    assert multi in queue_ids(conn)
+
+
+def test_merge_drops_absorbed_claim_groups_so_facts_are_regrouped(conn):
+    canonical = make_event(conn, sources=2)
+    absorbed = make_event(conn, sources=1)
+    with conn.cursor() as cur:
+        cur.execute(
+            "select c.id from claims c join event_articles ea on ea.article_id = c.article_id where ea.event_id = %s",
+            (absorbed,),
+        )
+        claim_id = cur.fetchone()["id"]
+        cur.execute("insert into claim_groups (event_id, bucket) values (%s, 'unique') returning id", (absorbed,))
+        group_id = cur.fetchone()["id"]
+        cur.execute(
+            "insert into claim_group_members (claim_group_id, claim_id, relation) values (%s, %s, 'confirms')",
+            (group_id, claim_id),
+        )
+    db.merge_events(conn, canonical, absorbed)
+    with conn.cursor() as cur:
+        cur.execute("select count(*) n from claim_groups where event_id = %s", (absorbed,))
+        assert cur.fetchone()["n"] == 0
+        cur.execute("select count(*) n from claim_group_members where claim_id = %s", (claim_id,))
+        assert cur.fetchone()["n"] == 0  # факт снова без группы — встанет в очередь группировки
+        cur.execute("select status, canonical_id from events where id = %s", (absorbed,))
+        row = cur.fetchone()
+        assert row["status"] == "merged" and row["canonical_id"] == canonical
+
+
+def test_event_originals_returns_texts_and_publication_years(conn):
+    event_id = make_event(conn, sources=2)
+    texts, years = db.event_originals(conn, event_id)
+    assert texts.count("тест") == 2 and texts.count("текст") == 2
+    from datetime import datetime, timezone
+    now_year = datetime.now(timezone.utc).year
+    assert {now_year - 1, now_year, now_year + 1} <= years
+
+
+def test_updates_relation_is_allowed_and_does_not_make_group_disputed(conn):
+    event_id = make_event(conn, sources=2)
+    with conn.cursor() as cur:
+        cur.execute(
+            "select c.id from claims c join event_articles ea on ea.article_id = c.article_id where ea.event_id = %s",
+            (event_id,),
+        )
+        first, second = [r["id"] for r in cur.fetchall()]
+        cur.execute("insert into claim_groups (event_id, bucket) values (%s, 'unique') returning id", (event_id,))
+        group_id = cur.fetchone()["id"]
+        cur.execute("insert into claim_group_members (claim_group_id, claim_id, relation) values (%s, %s, 'confirms')", (group_id, first))
+        cur.execute("insert into claim_group_members (claim_group_id, claim_id, relation) values (%s, %s, 'updates')", (group_id, second))
+    db.recompute_claim_group(conn, group_id)
+    with conn.cursor() as cur:
+        cur.execute("select bucket, source_count from claim_groups where id = %s", (group_id,))
+        row = cur.fetchone()
+    assert row["bucket"] == "confirmed" and row["source_count"] == 2

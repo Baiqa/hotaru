@@ -7,7 +7,8 @@ from hotaru_worker import facts
 T0 = datetime(2026, 11, 10, 12, 0, tzinfo=timezone.utc)
 
 
-def row(n, source="A", group=None, bucket=None, source_count=None, relation=None, minutes=0, text=None, evidence=None):
+def row(n, source="A", group=None, bucket=None, source_count=None, relation=None, minutes=0, text=None, evidence=None,
+        published=None):
     return {
         "claim_id": f"c{n}",
         "text": text or f"факт {n}",
@@ -20,6 +21,7 @@ def row(n, source="A", group=None, bucket=None, source_count=None, relation=None
         "bucket": bucket,
         "source_count": source_count,
         "relation": relation,
+        "published_at": published,
     }
 
 
@@ -31,7 +33,7 @@ def test_one_line_per_group_with_all_sources():
     ]
     result = facts.collapse_facts(rows)
     assert len(result) == 1
-    assert result[0]["claim_id"] == "c1"  # самое раннее утверждение группы
+    assert result[0]["claim_id"] == "c3"  # самое позднее утверждение группы (последние данные)
     assert result[0]["source_name"] == "РИА, ТАСС, Интерфакс"
     assert result[0]["bucket"] == "confirmed"
     assert result[0]["source_count"] == 3
@@ -93,3 +95,15 @@ def test_source_names_are_not_repeated():
 
 def test_empty():
     assert facts.collapse_facts([]) == []
+
+
+def test_order_is_by_publication_not_extraction_time():
+    # c1 извлечён раньше, но опубликован позже: представитель — c1 (последние данные «6 погибших»).
+    rows = [
+        row(1, "РИА", group="g", bucket="confirmed", source_count=2, text="погибли 6",
+            published=T0 + timedelta(hours=5)),
+        row(2, "ТАСС", group="g", bucket="confirmed", source_count=2, relation="updates", text="погибли 5",
+            published=T0),
+    ]
+    result = facts.collapse_facts(rows)
+    assert result[0]["text"] == "погибли 6" and result[0]["published_at"] == T0 + timedelta(hours=5)

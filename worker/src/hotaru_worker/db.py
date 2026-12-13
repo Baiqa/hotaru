@@ -1,4 +1,5 @@
 import logging
+import os
 from contextlib import contextmanager
 from datetime import timedelta
 
@@ -234,7 +235,26 @@ def mark_entities_extracted(conn, article_id: str) -> None:
 
 # Бюджет LLM (фаза 5 плана P0): на бесплатной квоте текст получают не все события, поэтому
 # очереди работают только со свежими — старше этого срока событие в очередь не попадает.
-QUEUE_FRESH_DAYS = 3
+DEFAULT_QUEUE_FRESH_DAYS = 3
+
+
+def _queue_fresh_days() -> int:
+    """Окно свежести очередей. Умолчание — 3 суток; для разового разбора накопившихся событий
+    его можно расширить переменной окружения HOTARU_QUEUE_FRESH_DAYS (в .env и в GitHub не
+    пишется, поэтому штатный конвейер не меняется)."""
+    raw = os.environ.get("HOTARU_QUEUE_FRESH_DAYS")
+    if raw is None or not raw.strip():
+        return DEFAULT_QUEUE_FRESH_DAYS
+    try:
+        days = int(raw)
+    except ValueError:
+        raise ValueError(f"HOTARU_QUEUE_FRESH_DAYS должно быть целым числом суток, получено {raw!r}") from None
+    if not 1 <= days <= 365:
+        raise ValueError(f"HOTARU_QUEUE_FRESH_DAYS вне диапазона 1–365: {days}")
+    return days
+
+
+QUEUE_FRESH_DAYS = _queue_fresh_days()
 
 # Статья относится к «событию с 2+ изданиями» (приоритетная очередь фактов), если такое событие
 # свежее. Один и тот же кусок SQL в очередях извлечения, эмбеддингов и группировки фактов.
@@ -251,14 +271,38 @@ _IN_FRESH_MULTI_EVENT = """
 MAX_CLAIMS_ATTEMPTS = 3
 
 
-def articles_missing_claims(conn, limit: int, scope: str = "all", exclude: list | None = None) -> list[dict]:
+# Фильтр «одна статья от издания в событии» (флаг --one-per-outlet извлечения фактов): статью
+# пропускаем, если в её событии у того же издания уже есть статья с фактами либо ожидающая
+# статья с меньшим id (иначе в одном батче прошли бы обе). Издание, чья статья дала 0 фактов,
+# не считается покрытым — очередь возьмёт следующую его статью.
+_NOT_COVERED_BY_OUTLET = """
+    not exists (
+        select 1
+        from event_articles ea1
+        join event_articles ea2 on ea2.event_id = ea1.event_id
+        join articles a2 on a2.id = ea2.article_id
+        where ea1.article_id = a.id
+          and a2.source_id = a.source_id
+          and a2.id <> a.id
+          and (
+              exists (select 1 from claims c2 where c2.article_id = a2.id)
+              or (a2.claims_extracted_at is null and a2.fetch_status = 'ok' and a2.body is not null and a2.id < a.id)
+          )
+    )
+"""
+
+
+def articles_missing_claims(
+    conn, limit: int, scope: str = "all", exclude: list | None = None, one_per_outlet: bool = False
+) -> list[dict]:
     """Очередь извлечения фактов (фаза 5 плана P0). Только свежее: события с 2+ изданиями,
     у которых последняя статья моложе QUEUE_FRESH_DAYS, и статьи моложе этого срока.
     scope: 'multi' — статьи таких событий; 'rest' — остальные свежие статьи (одиночные
     события и статьи, ещё не попавшие в событие); 'all' — и те и другие. Свежие первыми
     (раньше шли от старых к новым). Статья, на которой LLM MAX_CLAIMS_ATTEMPTS раз ответила
     постоянной ошибкой, из очереди выпадает — иначе «отравленная» статья блокировала бы
-    очередь. exclude — статьи, уже не удавшиеся в этом прогоне."""
+    очередь. exclude — статьи, уже не удавшиеся в этом прогоне. one_per_outlet — не больше
+    одной статьи от издания в событии (экономия квоты при разборе накопленного)."""
     multi = _IN_FRESH_MULTI_EVENT.format(article="a")
     fresh_article = "a.published_at > now() - make_interval(days => %(fresh)s)"
     where_scope = {
@@ -266,6 +310,8 @@ def articles_missing_claims(conn, limit: int, scope: str = "all", exclude: list 
         "rest": f"({fresh_article} and not {multi})",
         "all": f"({multi} or {fresh_article})",
     }[scope]
+    if one_per_outlet:
+        where_scope = f"({where_scope} and {_NOT_COVERED_BY_OUTLET})"
     with conn.cursor() as cur:
         cur.execute(
             f"""
@@ -356,8 +402,11 @@ def claims_missing_group(conn, limit: int) -> list[dict]:
     with conn.cursor() as cur:
         cur.execute(
             """
-            select c.id, c.article_id, c.text, c.evidence, c.embedding, ea.event_id
+            select c.id, c.article_id, c.text, c.evidence, c.embedding, ea.event_id,
+                   s.name as source_name, a.published_at
             from claims c
+            join articles a on a.id = c.article_id
+            join sources s on s.id = a.source_id
             join event_articles ea on ea.article_id = c.article_id
             join events e on e.id = ea.event_id
             left join claim_group_members cgm on cgm.claim_id = c.id
@@ -397,6 +446,26 @@ def claim_group_representative(conn, claim_group_id: str) -> dict:
             (claim_group_id,),
         )
         return cur.fetchone()
+
+
+def claim_group_members_for_compare(conn, claim_group_id: str) -> list[dict]:
+    """Члены группы с эмбеддингом, изданием и временем публикации — новый факт сравнивается
+    с самым похожим из них, а не только с самым ранним (2026-12-01: сравнение с ранним давало
+    «погибли 6» против «ранены 10»)."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            select c.id, c.text, c.evidence, c.embedding, s.name as source_name, a.published_at
+            from claim_group_members m
+            join claims c on c.id = m.claim_id
+            join articles a on a.id = c.article_id
+            join sources s on s.id = a.source_id
+            where m.claim_group_id = %s
+            order by m.joined_at
+            """,
+            (claim_group_id,),
+        )
+        return cur.fetchall()
 
 
 def claim_group_numbers_conflict(conn, claim_group_id: str, claim_id: str) -> bool:
@@ -706,6 +775,11 @@ def merge_events(conn, canonical_id: str, absorbed_id: str) -> None:
             "update event_articles set event_id = %s where event_id = %s",
             (canonical_id, absorbed_id),
         )
+        # Группы фактов поглощённого события удаляются (члены — каскадом): его факты
+        # снова попадают в очередь группировки и встают в группы канонического события.
+        # Раньше группы оставались у слитого события, и синтез канонического их не видел
+        # (событие 0ed5eee5 -> f3a9b11b, 2026-11-29).
+        cur.execute("delete from claim_groups where event_id = %s", (absorbed_id,))
         cur.execute(
             "update events set canonical_id = %s, status = 'merged' where id = %s",
             (canonical_id, absorbed_id),
@@ -939,6 +1013,15 @@ def save_monitoring_check(conn, check_name: str, status: str, details: dict) -> 
 MAX_RENDER_ATTEMPTS = 3
 
 
+def synth_requires_grouped() -> bool:
+    """Разбор накопленного на бесплатной квоте: факты группируются и эмбеддятся постепенно, а
+    синтез считает негруппированный факт «неподтверждённым» и не пересоздаётся, пока не вырастет
+    число изданий. Поэтому HOTARU_SYNTH_REQUIRE_GROUPED=1 пускает событие с 2+ изданиями в
+    синтез только когда у ВСЕХ его фактов есть группа. По умолчанию выключено (штатный конвейер
+    не меняется)."""
+    return os.environ.get("HOTARU_SYNTH_REQUIRE_GROUPED") == "1"
+
+
 def events_missing_render(conn, limit: int, exclude: list | None = None) -> list[dict]:
     """Очередь синтеза сводки summary_30s. Только свежие активные события (последняя
     статья моложе QUEUE_FRESH_DAYS), у которых есть факты. Сводку получает событие, у
@@ -963,10 +1046,27 @@ def events_missing_render(conn, limit: int, exclude: list | None = None) -> list
               and (r.id is null or e.source_count > coalesce(e.rendered_source_count, 0))
               and (e.render_attempts < %(attempts)s or e.render_failed_at < now() - interval '1 day')
               and e.id <> all(%(exclude)s::uuid[])
+              and (
+                not %(require_grouped)s
+                or e.source_count < 2
+                or not exists (
+                    select 1
+                    from event_articles ea_g
+                    join claims c_g on c_g.article_id = ea_g.article_id
+                    left join claim_group_members m_g on m_g.claim_id = c_g.id
+                    where ea_g.event_id = e.id and m_g.claim_id is null
+                )
+              )
             order by (e.source_count >= 2) desc, e.last_article_at desc
             limit %(limit)s
             """,
-            {"fresh": QUEUE_FRESH_DAYS, "attempts": MAX_RENDER_ATTEMPTS, "limit": limit, "exclude": exclude or []},
+            {
+                "fresh": QUEUE_FRESH_DAYS,
+                "attempts": MAX_RENDER_ATTEMPTS,
+                "limit": limit,
+                "exclude": exclude or [],
+                "require_grouped": synth_requires_grouped(),
+            },
         )
         return cur.fetchall()
 
@@ -1003,7 +1103,7 @@ def event_facts_for_synthesis(conn, event_id: str) -> list[dict]:
         cur.execute(
             """
             select c.id as claim_id, c.text, c.evidence, c.type, c.created_at,
-                   s.name as source_name, a.url as source_url,
+                   s.name as source_name, a.url as source_url, a.published_at,
                    cg.id as group_id, cg.bucket, cg.source_count, cgm.relation
             from claims c
             join articles a on a.id = c.article_id
@@ -1033,6 +1133,27 @@ def event_facts_for_synthesis(conn, event_id: str) -> list[dict]:
         for row in claims:
             row["numbers"] = numbers_by_claim.get(row["claim_id"], [])
         return claims
+
+
+def event_originals(conn, event_id: str) -> tuple[list[str], set[int]]:
+    """Заголовки, лиды и тела статей события — только для проверки синтеза на дословное
+    копирование (модель-синтезатор их не видит), и годы публикации статей (± drift)
+    для проверки годов в тексте (2026-11-29)."""
+    from .synthesis import ALLOWED_YEAR_DRIFT
+
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            select a.title, a.lead, a.body, extract(year from a.published_at)::int as year
+            from event_articles ea join articles a on a.id = ea.article_id
+            where ea.event_id = %s
+            """,
+            (event_id,),
+        )
+        rows = cur.fetchall()
+    texts = [t for r in rows for t in (r["title"], r["lead"], r["body"]) if t]
+    years = {y + d for r in rows if r["year"] for y in [r["year"]] for d in range(-ALLOWED_YEAR_DRIFT, ALLOWED_YEAR_DRIFT + 1)}
+    return texts, years
 
 
 def save_render(

@@ -21,8 +21,14 @@ logger = logging.getLogger(__name__)
 # пока работаем на той же дешёвой модели, что и extract_claims/group_claims —
 # это даёт MVP-качество текста, а не затыкает весь Этап 2.4. Переход на pro —
 # одна строка здесь, когда подключим платный тариф (см. память проекта).
-MODEL = "gemini-3.1-flash-lite"
+# HOTARU_SYNTH_MODEL — для сравнения моделей (тест на 40 событиях, 2026-12-12).
+MODEL = os.environ.get("HOTARU_SYNTH_MODEL", "gemini-3.1-flash-lite")
 FALLBACK_MODEL = "gemini-3.1-flash-lite-preview"
+# Модель видит точную цитату факта: в ней остаются уточнения и говорящий, которые извлечение
+# иногда теряет («500 фанатов „Де Графсхапа“»). Слепой тест на 40 событиях 2026-12-12: тексты
+# с ошибками 30% -> 20% (вместе с правилами 9–11 промпта). HOTARU_SYNTH_SHOW_EVIDENCE=0 выключает.
+SHOW_EVIDENCE = os.environ.get("HOTARU_SYNTH_SHOW_EVIDENCE", "1") != "0"
+EVIDENCE_SHOWN_CHARS = 400
 MAX_RETRIES = 4
 INITIAL_BACKOFF_SECONDS = 5
 MAX_BACKOFF_SECONDS = 60
@@ -41,7 +47,25 @@ _PROMPT_TEMPLATES = {
     "full_breakdown": (_PROMPTS_DIR / "synthesize_full_breakdown.txt").read_text(encoding="utf-8"),
 }
 
-_NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+# Число в тексте — одно из трёх (порядок альтернатив важен):
+#  1) пара через двоеточие: время «16:10» или счёт «34:33» — сравнивается целиком,
+#     иначе «20:00» давало числа 20 и 0 (0 не находился в фактах — 2026-11-29);
+#  2) число с разделителями тысяч «1 000», «522 711» (обычный, неразрывный, узкий пробел) —
+#     раньше резалось на 1 и 0, на этом падало большинство из 57 отклонённых событий ядра;
+#  3) обычное целое или десятичное «4,8» / «4.8».
+_NUMBER_RE = re.compile(
+    r"(?<![\d.,])(?:"
+    r"(\d{1,3}):(\d{1,3})(?!\d)"  # и счёт «2:1»: раньше он разбирался как 2 и 1 по отдельности
+    r"|(\d{1,3}(?:[    ]\d{3})+(?!\d)(?:[.,]\d+)?)"
+    r"|(\d+(?:[.,]\d+)?)"
+    r")"
+)
+# «В 16.10 пожар ликвидирован» — время через точку в цитате; разрешает и запись «16:10».
+_DOT_TIME_RE = re.compile(r"(?<![\d.,])(\d{1,2})\.(\d{2})(?![\d.,])")
+_THOUSANDS_SEP_RE = re.compile(r"[    ]")
+_YEAR_IN_PERIOD_RE = re.compile(r"(?<!\d)(19\d{2}|20\d{2}|2100)(?!\d)")
+# Года публикации статей события ± столько лет можно упоминать без факта («в 2026 году»).
+ALLOWED_YEAR_DRIFT = 1
 _WORD_RE = re.compile(r"\w+", re.UNICODE)
 
 
@@ -67,19 +91,51 @@ def _format_number(value: float) -> str:
     return str(int(value)) if value == int(value) else f"{value:g}"
 
 
+def _number_is_written_in(value: float, text: str) -> bool:
+    """Число уже есть в тексте факта — тогда модель должна взять его оттуда, как написано.
+    Пара «16:10» считается записью и 16.1: так время хранится в claim_numbers, и модель,
+    видя 16.1 в numbers, писала «в 16.1» (2026-11-29)."""
+    value = round(value, 2)
+    for token in _extract_numbers(text):
+        if token == value:
+            return True
+        if isinstance(token, tuple) and round(float(f"{token[1]}.{token[2]:02d}"), 2) == value:
+            return True
+    return False
+
+
+def _format_published(value) -> str:
+    """Время публикации в строке факта: без него правило «при обновлениях пиши последнее»
+    модель выполнить не могла (2026-12-01)."""
+    if value is None:
+        return ""
+    return f" опубликовано={value.strftime('%d.%m %H:%M')} UTC" if hasattr(value, "strftime") else f" опубликовано={value}"
+
+
+def _short_evidence(evidence: str) -> str:
+    """У группы цитаты всех членов склеены переводом строки — показываем первую, обрезанную."""
+    first = evidence.split("\n")[0].strip()
+    return first if len(first) <= EVIDENCE_SHOWN_CHARS else first[:EVIDENCE_SHOWN_CHARS] + "…"
+
+
 def _format_facts(facts: list[dict]) -> str:
     lines = []
     for fact in facts:
+        # В numbers показываем только числа, которых нет в тексте факта: остальные модель
+        # берёт из текста в исходной записи (время, тысячи, запятая в дробях).
+        extra = [n for n in fact["numbers"] if not _number_is_written_in(n["value"], fact["text"])]
         numbers = ", ".join(
             f"{n['label']}={_format_number(n['value'])}{n['unit'] or ''} ({n['period']})"
             if n["period"]
             else f"{n['label']}={_format_number(n['value'])}{n['unit'] or ''}"
-            for n in fact["numbers"]
+            for n in extra
         )
         lines.append(
-            f"- claim_id={fact['claim_id']} bucket={fact['bucket']} источник={fact['source_name']}\n"
+            f"- claim_id={fact['claim_id']} тип={fact.get('type') or 'fact'} bucket={fact['bucket']}"
+            f" источник={fact['source_name']}{_format_published(fact.get('published_at'))}\n"
             f"  текст: {fact['text']}\n"
             f"  numbers: [{numbers}]"
+            + (f"\n  цитата: {_short_evidence(fact.get('evidence'))}" if SHOW_EVIDENCE and fact.get("evidence") else "")
         )
     return "\n".join(lines)
 
@@ -184,73 +240,192 @@ def _copies_original(sentence_text: str, evidence_shingles: set[tuple[str, ...]]
     return bool(_word_shingles(sentence_text, SHINGLE_WINDOW) & evidence_shingles)
 
 
-def _extract_numbers(text: str) -> set[float]:
-    found = set()
-    for match in _NUMBER_RE.findall(text):
+def _extract_numbers(text: str) -> set:
+    """Числа текста: float для обычных, ("pair", a, b) для «16:10» / «34:33»."""
+    found: set = set()
+    for m in _NUMBER_RE.finditer(text or ""):
+        if m.group(1) is not None:
+            found.add(("pair", int(m.group(1)), int(m.group(2))))
+            continue
+        raw = m.group(3) or m.group(4)
         try:
-            found.add(round(float(match.replace(",", ".")), 2))
+            found.add(round(float(_THOUSANDS_SEP_RE.sub("", raw).replace(",", ".")), 2))
         except ValueError:
             continue
     return found
 
 
-def _is_year_like(value: float) -> bool:
-    return value == int(value) and 1900 <= value <= 2100
+def _is_year_like(value) -> bool:
+    return isinstance(value, float) and value == int(value) and 1900 <= value <= 2100
+
+
+def allowed_numbers_for(facts: list[dict]) -> set:
+    """Числа, которые можно писать в тексте: claim_numbers, числа из текста и цитат фактов
+    и годы из period. Раньше только claim_numbers — «Северный поток 1» из текста факта
+    отклонял всю генерацию (2026-11-29)."""
+    allowed: set = set()
+    for fact in facts:
+        for text in (fact["text"], fact.get("evidence") or ""):
+            allowed |= _extract_numbers(text)
+            for hours, minutes in _DOT_TIME_RE.findall(text):
+                allowed.add(("pair", int(hours), int(minutes)))
+            allowed |= _scaled_numbers(text)
+        for n in fact["numbers"]:
+            allowed.add(round(float(n["value"]), 2))
+            for year in _YEAR_IN_PERIOD_RE.findall(n.get("period") or ""):
+                allowed.add(float(year))
+    return allowed
+
+
+# Множители: сокращения и полные слова, русские и английские («$250bn», «$1.78tn», «2 trillion»).
+# До 2026-12-01 полные слова и английские не распознавались, и «1,5 млрд» проходило при «1,5 млн».
+_SCALE_RE = re.compile(
+    r"(\d+(?:[.,]\d+)?)\s*(тыс|млн|миллион|млрд|миллиард|трлн|триллион|thousand|million|mn|billion|bn|trillion|tn)"
+    r"(?![a-z])",
+    re.IGNORECASE,
+)
+_SCALES = {
+    "тыс": 1e3, "thousand": 1e3,
+    "млн": 1e6, "миллион": 1e6, "million": 1e6, "mn": 1e6,
+    "млрд": 1e9, "миллиард": 1e9, "billion": 1e9, "bn": 1e9,
+    "трлн": 1e12, "триллион": 1e12, "trillion": 1e12, "tn": 1e12,
+}
+
+
+def _scaled_numbers(text: str) -> set:
+    """«1,5 тысячи» — это и 1.5, и 1500: модель вправе написать «1500 квадратных метров»
+    (иначе предложение с главным фактом события выбрасывалось — пробный прогон 2026-11-30)."""
+    return {
+        round(float(value.replace(",", ".")) * _SCALES[unit.lower()], 2)
+        for value, unit in _SCALE_RE.findall(text or "")
+    }
+
+
+def _foreign_numbers(text: str, allowed: set, allowed_years: set[int]) -> set:
+    """Годы больше не пропускаются без проверки: модель писала «октябре 2024» и «около
+    2000 постановлений» при событиях ноября 2026 (2026-11-29). Год можно, если он есть в
+    фактах или близок к году публикации статей события. «1,5 тыс.» в тексте при 1500 в
+    фактах — то же число. Число с множителем проверяется вместе с множителем: «1,5 млрд»
+    не проходит при «1,5 млн» в фактах, хотя само 1,5 там есть."""
+    scaled_in_text = {
+        round(float(value.replace(",", ".")), 2): round(float(value.replace(",", ".")) * _SCALES[unit.lower()], 2)
+        for value, unit in _SCALE_RE.findall(text or "")
+    }
+    bad = set()
+    for n in _extract_numbers(text):
+        if n in scaled_in_text:
+            if scaled_in_text[n] not in allowed:
+                bad.add(n)
+            continue
+        if n in allowed:
+            continue
+        if _is_year_like(n) and int(n) in allowed_years:
+            continue
+        bad.add(n)
+    return bad
+
+
+_CYR_RE = re.compile(r"[А-Яа-яЁё]")
+_LAT_RE = re.compile(r"[A-Za-z]")
+MIN_CYRILLIC_SHARE = 0.3
+
+
+def _is_russian(text: str) -> bool:
+    """Groq однажды написал сводку целиком по-английски (выборка 2026-12-12). Латиница в
+    русском тексте нормальна (BBC News, OpenAI), поэтому порог мягкий: кириллицы хотя бы 30% букв."""
+    cyr, lat = len(_CYR_RE.findall(text)), len(_LAT_RE.findall(text))
+    return cyr + lat == 0 or cyr / (cyr + lat) >= MIN_CYRILLIC_SHARE
 
 
 def generate_render(
-    client: genai.Client, event_id: str, facts: list[dict], format: str
+    client: genai.Client,
+    event_id: str,
+    facts: list[dict],
+    format: str,
+    originals: list[str] | None = None,
+    allowed_years: set[int] | None = None,
 ) -> tuple[str, list[list[str]], str] | None:
     """Раздел 3.4 CLAUDE.md: модель видит ТОЛЬКО facts (не исходные статьи).
-    Возвращает (body, sentence_claims, model) либо None, если даже после
-    MAX_GENERATION_RETRIES не удалось получить проверяемую генерацию — вызывающий
-    код должен пропустить событие в этом прогоне, не блокируя остальные.
+
+    originals — заголовки, лиды и тела статей события: модель их не видит, они нужны
+    только для проверки на дословное копирование (раньше сверялось лишь с evidence, и 7
+    текстов ядра повторяли РИА на 9+ слов — 2026-11-29). allowed_years — годы, которые
+    можно упоминать без факта (год публикации статей ± ALLOWED_YEAR_DRIFT).
+
+    Предложение выбрасывается, если в нём нет известного claim_id, оно копирует оригинал
+    или содержит число не из фактов. Генерация повторяется, только если не осталось ни
+    одного предложения (раньше одно чужое число отклоняло весь текст). Возвращает
+    (body, sentence_claims, model) либо None после MAX_GENERATION_RETRIES попыток.
     """
     # claim_id из БД приходит как uuid.UUID, модель возвращает строки — сравниваем
     # как строки, иначе `str in set[UUID]` всегда False (реальный баг, 2026-11-04).
     allowed_claim_ids = {str(fact["claim_id"]) for fact in facts}
-    allowed_numbers = {round(n["value"], 2) for fact in facts for n in fact["numbers"]}
-    evidence_shingles: set[tuple[str, ...]] = set()
+    allowed_numbers = allowed_numbers_for(facts)
+    years = set(allowed_years or ())
+    original_shingles: set[tuple[str, ...]] = set()
     for fact in facts:
-        evidence_shingles |= _word_shingles(fact["evidence"], SHINGLE_WINDOW)
+        original_shingles |= _word_shingles(fact["evidence"], SHINGLE_WINDOW)
+    for text in originals or ():
+        original_shingles |= _word_shingles(text, SHINGLE_WINDOW)
 
     prompt_template = _PROMPT_TEMPLATES[format]
     prompt = prompt_template.format(facts=_format_facts(facts))
 
+    best: tuple[str, list[list[str]], str] | None = None
+    best_len = 0
     for attempt in range(MAX_GENERATION_RETRIES):
         response, model_used = _call_model(client, prompt)
 
         kept_sentences: list[str] = []
         kept_claim_ids: list[list[str]] = []
+        rejected: list[tuple[str, str]] = []  # (предложение, причина) — для повторной попытки
         for sentence in response.sentences:
             cited = [cid for cid in sentence.claim_ids if cid in allowed_claim_ids]
             if not cited:
                 logger.info("событие %s: предложение без claim_id отброшено: %r", event_id, sentence.text)
                 continue
-            if _copies_original(sentence.text, evidence_shingles):
+            if not _is_russian(sentence.text):
+                logger.info("событие %s: предложение не на русском, отброшено: %r", event_id, sentence.text)
+                rejected.append((sentence.text, "написано не по-русски — пиши по-русски, латиницей только названия"))
+                continue
+            if _copies_original(sentence.text, original_shingles):
                 logger.info("событие %s: предложение совпадает с оригиналом, отброшено: %r", event_id, sentence.text)
+                rejected.append((sentence.text, "дословно повторяет формулировку источника — перескажи другими словами и в другом порядке"))
+                continue
+            bad_numbers = _foreign_numbers(sentence.text, allowed_numbers, years)
+            if bad_numbers:
+                logger.warning(
+                    "событие %s: числа %s не найдены среди фактов, предложение отброшено: %r",
+                    event_id, bad_numbers, sentence.text,
+                )
+                shown = ", ".join(sorted(str(n) for n in bad_numbers))
+                rejected.append((sentence.text, f"числа {shown} нет в фактах — пиши числа только как в тексте фактов"))
                 continue
             kept_sentences.append(sentence.text)
             kept_claim_ids.append(cited)
 
-        if not kept_sentences:
-            logger.warning("событие %s: после пост-проверки не осталось ни одного предложения, пропускаю", event_id)
-            return None
-
-        bad_numbers = {
-            n
-            for text in kept_sentences
-            for n in _extract_numbers(text)
-            if not _is_year_like(n) and n not in allowed_numbers
-        }
-        if bad_numbers:
-            logger.warning(
-                "событие %s: числа %s не найдены среди фактов (попытка %s/%s), повторяю генерацию",
-                event_id, bad_numbers, attempt + 1, MAX_GENERATION_RETRIES,
+        current = ("\n".join(kept_sentences), kept_claim_ids, model_used)
+        if kept_sentences and not rejected:
+            # Чистая попытка без отброшенных предложений побеждает при равной длине: в ней мог
+            # вернуться главный факт (ревью 2026-11-30 нашло, что раньше возвращалась первая).
+            return current if len(kept_sentences) >= best_len else best
+        if kept_sentences and len(kept_sentences) > best_len:
+            best, best_len = current, len(kept_sentences)
+        # Отброшенное предложение часто несёт главный факт события (пробный прогон 2026-11-30:
+        # «пожар на 1,5 тыс. кв. м» и «финал 34:33» выпадали из-за близости к заголовку) —
+        # повторяем генерацию, показав модели, что и почему отброшено. Лучший результат
+        # (больше прошедших предложений) остаётся, если повтор не помог.
+        if rejected:
+            prompt = prompt_template.format(facts=_format_facts(facts)) + (
+                "\n\nВ прошлой попытке эти предложения отклонены проверкой:\n"
+                + "\n".join(f"- «{text}»: {reason}" for text, reason in rejected)
+                + "\nНапиши сводку заново, сохранив эти факты, но исправив указанное."
             )
-            continue
+        logger.warning(
+            "событие %s: пост-проверка отбросила %s предложений, осталось %s (попытка %s/%s)",
+            event_id, len(rejected), len(kept_sentences), attempt + 1, MAX_GENERATION_RETRIES,
+        )
 
-        return "\n".join(kept_sentences), kept_claim_ids, model_used
-
-    logger.warning("событие %s: генерация не прошла пост-проверку по числам после %s попыток, пропускаю", event_id, MAX_GENERATION_RETRIES)
-    return None
+    if best is None:
+        logger.warning("событие %s: генерация не прошла пост-проверку после %s попыток, пропускаю", event_id, MAX_GENERATION_RETRIES)
+    return best
