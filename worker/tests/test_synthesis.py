@@ -239,3 +239,23 @@ def test_publication_time_is_shown_to_the_model():
     from datetime import datetime, timezone
     fact = dict(FACTS[1], published_at=datetime(2026, 11, 7, 19, 21, tzinfo=timezone.utc))
     assert "опубликовано=07.11 19:21 UTC" in synthesis._format_facts([fact])
+
+
+def test_is_russian_allows_latin_names_but_rejects_english():
+    from hotaru_worker.synthesis import _is_russian
+    assert _is_russian("OpenAI приобрела стартап Odessia.")
+    assert _is_russian("По данным BBC News, нефть Brent подешевела на 1%.")
+    assert not _is_russian("Cricket Australia chief executive Todd Greenberg said the inquiry will not be reopened.")
+
+
+def test_format_facts_shows_first_evidence_quote(monkeypatch):
+    from hotaru_worker import synthesis
+    monkeypatch.setattr(synthesis, "SHOW_EVIDENCE", True)
+    fact = {"claim_id": "c1", "type": "fact", "bucket": "unique", "source_name": "РИА Новости",
+            "published_at": None, "text": "На матч собирались пустить 500 фанатов", "numbers": [],
+            "evidence": "Изначально на матч собирались допустить 500 фанатов \"Де Графсхапа\"\nвторая цитата"}
+    out = synthesis._format_facts([fact])
+    assert "цитата: Изначально на матч собирались допустить 500 фанатов \"Де Графсхапа\"" in out
+    assert "вторая цитата" not in out
+    monkeypatch.setattr(synthesis, "SHOW_EVIDENCE", False)
+    assert "цитата" not in synthesis._format_facts([fact])

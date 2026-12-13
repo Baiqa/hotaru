@@ -42,45 +42,49 @@ def run_for_events(event_ids: list[str], dry_run_path: str | None = None) -> dic
     stats = {"events_processed": 0, "renders_written": 0, "failed_generation": 0, "no_facts": 0, "dry_run": bool(dry_run_path)}
     out = open(dry_run_path, "a", encoding="utf-8") if dry_run_path else None
     try:
-        with db.connect(cfg.database_url) as conn:
-            for event_id in event_ids:
-                if runlog.out_of_time():
-                    stats["stopped_by_time"] = True
-                    break
+        # Соединение только на чтение и запись, не на время вызова модели: при перегрузке Gemini
+        # ретраи идут минутами, и Supabase закрывает простаивающее соединение
+        # (2026-12-10: прогон упал на save_render).
+        for event_id in event_ids:
+            if runlog.out_of_time():
+                stats["stopped_by_time"] = True
+                break
+            with db.connect(cfg.database_url) as conn:
                 facts = db.event_facts_for_synthesis(conn, event_id)
-                if not facts:
-                    stats["no_facts"] += 1
+                originals, allowed_years = db.event_originals(conn, event_id) if facts else ([], set())
+            if not facts:
+                stats["no_facts"] += 1
+                continue
+            for format in FORMATS:
+                try:
+                    result = synthesis.generate_render(
+                        client, event_id, facts, format, originals=originals, allowed_years=allowed_years
+                    )
+                except (genai_errors.APIError, httpx.TransportError, httpx.HTTPStatusError, ValueError, KeyError) as exc:
+                    if _is_quota_wall(exc):
+                        stats["skipped_quota_exhausted"] = True
+                        logger.warning("квота кончилась на событии %s, останавливаюсь", event_id)
+                        return stats
+                    logger.warning("сбой генерации для события %s (%s)", event_id, exc)
+                    stats["failed_generation"] += 1
                     continue
-                originals, allowed_years = db.event_originals(conn, event_id)
-                for format in FORMATS:
-                    try:
-                        result = synthesis.generate_render(
-                            client, event_id, facts, format, originals=originals, allowed_years=allowed_years
-                        )
-                    except (genai_errors.APIError, httpx.TransportError, httpx.HTTPStatusError, ValueError, KeyError) as exc:
-                        if _is_quota_wall(exc):
-                            stats["skipped_quota_exhausted"] = True
-                            logger.warning("квота кончилась на событии %s, останавливаюсь", event_id)
-                            return stats
-                        logger.warning("сбой генерации для события %s (%s)", event_id, exc)
-                        stats["failed_generation"] += 1
-                        continue
-                    stats["events_processed"] += 1
-                    if result is None:
-                        stats["failed_generation"] += 1
-                        if out:
-                            out.write(json.dumps({"event_id": str(event_id), "format": format, "body": None}, ensure_ascii=False) + "\n")
-                            out.flush()
-                        continue
-                    body, sentence_claims, model_used = result
+                stats["events_processed"] += 1
+                if result is None:
+                    stats["failed_generation"] += 1
                     if out:
-                        out.write(json.dumps({"event_id": str(event_id), "format": format, "body": body,
-                                              "claims": sentence_claims, "model": model_used}, ensure_ascii=False) + "\n")
+                        out.write(json.dumps({"event_id": str(event_id), "format": format, "body": None}, ensure_ascii=False) + "\n")
                         out.flush()
-                    else:
+                    continue
+                body, sentence_claims, model_used = result
+                if out:
+                    out.write(json.dumps({"event_id": str(event_id), "format": format, "body": body,
+                                          "claims": sentence_claims, "model": model_used}, ensure_ascii=False) + "\n")
+                    out.flush()
+                else:
+                    with db.connect(cfg.database_url) as conn:
                         db.save_render(conn, event_id, format, "ru", body, model_used, sentence_claims)
                         db.record_render_result(conn, event_id, ok=True)
-                    stats["renders_written"] += 1
+                stats["renders_written"] += 1
     finally:
         if out:
             out.close()

@@ -21,8 +21,14 @@ logger = logging.getLogger(__name__)
 # пока работаем на той же дешёвой модели, что и extract_claims/group_claims —
 # это даёт MVP-качество текста, а не затыкает весь Этап 2.4. Переход на pro —
 # одна строка здесь, когда подключим платный тариф (см. память проекта).
-MODEL = "gemini-3.1-flash-lite"
+# HOTARU_SYNTH_MODEL — для сравнения моделей (тест на 40 событиях, 2026-12-12).
+MODEL = os.environ.get("HOTARU_SYNTH_MODEL", "gemini-3.1-flash-lite")
 FALLBACK_MODEL = "gemini-3.1-flash-lite-preview"
+# Модель видит точную цитату факта: в ней остаются уточнения и говорящий, которые извлечение
+# иногда теряет («500 фанатов „Де Графсхапа“»). Слепой тест на 40 событиях 2026-12-12: тексты
+# с ошибками 30% -> 20% (вместе с правилами 9–11 промпта). HOTARU_SYNTH_SHOW_EVIDENCE=0 выключает.
+SHOW_EVIDENCE = os.environ.get("HOTARU_SYNTH_SHOW_EVIDENCE", "1") != "0"
+EVIDENCE_SHOWN_CHARS = 400
 MAX_RETRIES = 4
 INITIAL_BACKOFF_SECONDS = 5
 MAX_BACKOFF_SECONDS = 60
@@ -106,6 +112,12 @@ def _format_published(value) -> str:
     return f" опубликовано={value.strftime('%d.%m %H:%M')} UTC" if hasattr(value, "strftime") else f" опубликовано={value}"
 
 
+def _short_evidence(evidence: str) -> str:
+    """У группы цитаты всех членов склеены переводом строки — показываем первую, обрезанную."""
+    first = evidence.split("\n")[0].strip()
+    return first if len(first) <= EVIDENCE_SHOWN_CHARS else first[:EVIDENCE_SHOWN_CHARS] + "…"
+
+
 def _format_facts(facts: list[dict]) -> str:
     lines = []
     for fact in facts:
@@ -123,6 +135,7 @@ def _format_facts(facts: list[dict]) -> str:
             f" источник={fact['source_name']}{_format_published(fact.get('published_at'))}\n"
             f"  текст: {fact['text']}\n"
             f"  numbers: [{numbers}]"
+            + (f"\n  цитата: {_short_evidence(fact.get('evidence'))}" if SHOW_EVIDENCE and fact.get("evidence") else "")
         )
     return "\n".join(lines)
 
@@ -312,6 +325,18 @@ def _foreign_numbers(text: str, allowed: set, allowed_years: set[int]) -> set:
     return bad
 
 
+_CYR_RE = re.compile(r"[А-Яа-яЁё]")
+_LAT_RE = re.compile(r"[A-Za-z]")
+MIN_CYRILLIC_SHARE = 0.3
+
+
+def _is_russian(text: str) -> bool:
+    """Groq однажды написал сводку целиком по-английски (выборка 2026-12-12). Латиница в
+    русском тексте нормальна (BBC News, OpenAI), поэтому порог мягкий: кириллицы хотя бы 30% букв."""
+    cyr, lat = len(_CYR_RE.findall(text)), len(_LAT_RE.findall(text))
+    return cyr + lat == 0 or cyr / (cyr + lat) >= MIN_CYRILLIC_SHARE
+
+
 def generate_render(
     client: genai.Client,
     event_id: str,
@@ -358,6 +383,10 @@ def generate_render(
             cited = [cid for cid in sentence.claim_ids if cid in allowed_claim_ids]
             if not cited:
                 logger.info("событие %s: предложение без claim_id отброшено: %r", event_id, sentence.text)
+                continue
+            if not _is_russian(sentence.text):
+                logger.info("событие %s: предложение не на русском, отброшено: %r", event_id, sentence.text)
+                rejected.append((sentence.text, "написано не по-русски — пиши по-русски, латиницей только названия"))
                 continue
             if _copies_original(sentence.text, original_shingles):
                 logger.info("событие %s: предложение совпадает с оригиналом, отброшено: %r", event_id, sentence.text)
