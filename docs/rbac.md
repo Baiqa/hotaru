@@ -48,6 +48,7 @@
 | `claim_numbers` | R | — | |
 | `renders` | R (включая `body`) | R* (без `body`) | `body` — наш собственный синтез, а не чужой текст |
 | `render_claims` | R | — | |
+| `render_quotes`, `render_timeline` | R | — | Цитаты и хроника полного материала (`full_story`) |
 | `entities` | R | R* (`id`, `type`) | |
 | `entity_aliases` | R | — | |
 | `article_entities` | R | R | |

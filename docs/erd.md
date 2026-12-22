@@ -109,6 +109,8 @@ erDiagram
     claims ||--o| claim_group_members : "в одной группе"
     events ||--o{ renders : "тексты"
     renders ||--o{ render_claims : "предложения"
+    renders ||--o{ render_quotes : "цитаты full_story"
+    renders ||--o{ render_timeline : "хроника full_story"
     claims ||--o{ render_claims : "источник предложения"
 
     articles {
@@ -150,10 +152,27 @@ erDiagram
     renders {
         uuid id PK
         uuid event_id FK
-        text format "summary_30s|full_breakdown"
+        text format "summary_30s|full_breakdown|full_story"
         text lang
-        text body
+        text title "только full_story"
+        text lead "только full_story"
+        text body "у full_story — JSON разделов и справки"
         text model
+    }
+    render_quotes {
+        uuid render_id PK, FK
+        int sentence_index PK
+        int quote_index PK
+        uuid article_id FK
+        text quote "дословно из статьи"
+    }
+    render_timeline {
+        uuid render_id PK, FK
+        int position PK
+        uuid article_id FK
+        text text
+        text when_text "только если время есть в цитате"
+        text quote
     }
     render_claims {
         uuid render_id PK, FK
@@ -163,7 +182,8 @@ erDiagram
 ```
 
 `renders` уникальна по `(event_id, format, lang)`. `render_claims` связывает каждое предложение текста с фактом: на ней держится правило
-«каждое предложение имеет источник» (§3.4 спецификации).
+«каждое предложение имеет источник» (§3.4 спецификации). У формата `full_story` модель читает сами статьи, поэтому ту же роль играет
+`render_quotes`: предложение опирается на дословную цитату статьи.
 
 ## 3. Метрики и служебные таблицы воркера
 

@@ -1,23 +1,49 @@
 @import "tailwindcss";
 
 :root {
-  --background-light: #ffffff;
-  --background-dark: #0a0a0a;
-  --foreground-light: #171717;
-  --foreground-dark: #ededed;
+  /* Hotaru — светлячок: холодный дневной фон, ночью тёмно-синий, огонёк отмечает источники. */
+  --background-light: #f8f9fc;
+  --background-dark: #171c34;
+  --foreground-light: #1b2136;
+  --foreground-dark: #e8eaf4;
+  --muted-light: #566079;
+  --muted-dark: #a9b0cb;
+  --line-light: #d8dce8;
+  --line-dark: #343b5c;
+  --raised-light: #eceff7;
+  --raised-dark: #212846;
+  --firefly-light: #9a7700;
+  --firefly-dark: #f2dc62;
+  --glow-light: #fbeea6;
+  --glow-dark: #4a4a35;
 
   /* Фолбэк для браузеров без light-dark(). */
   --background: var(--background-light);
   --foreground: var(--foreground-light);
+  --muted: var(--muted-light);
+  --line: var(--line-light);
+  --raised: var(--raised-light);
+  --firefly: var(--firefly-light);
+  --glow: var(--glow-light);
 
   @media (prefers-color-scheme: dark) {
     --background: var(--background-dark);
     --foreground: var(--foreground-dark);
+    --muted: var(--muted-dark);
+    --line: var(--line-dark);
+    --raised: var(--raised-dark);
+    --firefly: var(--firefly-dark);
+    --glow: var(--glow-dark);
   }
 
   @supports (color: light-dark(white, black)) {
     --background: light-dark(var(--background-light), var(--background-dark));
     --foreground: light-dark(var(--foreground-light), var(--foreground-dark));
+    --muted: light-dark(var(--muted-light), var(--muted-dark));
+    --line: light-dark(var(--line-light), var(--line-dark));
+    --raised: light-dark(var(--raised-light), var(--raised-dark));
+    --firefly: light-dark(var(--firefly-light), var(--firefly-dark));
+    --glow: light-dark(var(--glow-light), var(--glow-dark));
   }
 
   /* Нативный UI (скроллбары, формы, canvas) следует системной теме. */
@@ -27,14 +53,19 @@
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-raised: var(--raised);
+  --color-firefly: var(--firefly);
+  --color-glow: var(--glow);
+  --font-sans: var(--font-golos), system-ui, sans-serif;
+  --font-serif: var(--font-literata), Georgia, serif;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans);
 }
 
 /* Safe area (вырез/«чёлка», индикатор жестов): viewport-fit=cover задан в layout.tsx. */

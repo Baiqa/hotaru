@@ -1,43 +1,27 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getEventById, sourceWord } from "@/lib/events";
-import { formatDate } from "@/lib/format-date";
-import { getEventRender, type CitedClaim, type ClaimBucket } from "@/lib/renders";
-import { getMetricChartData, matchMetric, type AllowlistRule, type MetricChartData } from "@/lib/metrics";
+import { EventTimeline } from "@/components/EventTimeline";
+import { KeyFigures } from "@/components/KeyFigures";
 import { MetricLineChart } from "@/components/MetricLineChart";
-import { getStoryForEvent } from "@/lib/stories";
+import { StoryStrip } from "@/components/StoryStrip";
+import { StoryText } from "@/components/StoryText";
+import { getEventById } from "@/lib/events";
+import { formatDate, plural } from "@/lib/format-date";
+import { getEventFactNumbers, pickKeyFigures, type FactNumber } from "@/lib/key-figures";
+import { getMetricChartData, matchMetric, type AllowlistRule, type MetricChartData } from "@/lib/metrics";
+import { getStoryStrip } from "@/lib/stories";
+import { getEventStory } from "@/lib/story-render";
 
 export const dynamic = "force-dynamic";
 
-function BucketBadge({ bucket, sourceCount }: { bucket: ClaimBucket; sourceCount: number | null }) {
-  const label =
-    bucket === "confirmed"
-      ? `Подтверждено ${sourceCount ?? ""} источниками`.trim()
-      : bucket === "disputed"
-        ? "Источники расходятся"
-        : "Только один источник";
-  const tone =
-    bucket === "disputed"
-      ? "border-amber-300 text-amber-700 dark:border-amber-700 dark:text-amber-400"
-      : "border-zinc-300 text-zinc-500 dark:border-zinc-700 dark:text-zinc-500";
-  return <span className={`inline-block rounded-full border px-2 py-0.5 text-xs font-medium ${tone}`}>{label}</span>;
-}
-
-async function loadMetricCharts(claims: CitedClaim[]): Promise<Map<string, MetricChartData>> {
-  const rulesByCode = new Map<string, AllowlistRule>();
-  for (const claim of claims) {
-    for (const number of claim.numbers) {
-      const rule = matchMetric(number.label, number.unit);
-      if (rule) rulesByCode.set(rule.indicatorCode, rule);
-    }
+async function loadMetricCharts(numbers: FactNumber[]): Promise<MetricChartData[]> {
+  const rules = new Map<string, AllowlistRule>();
+  for (const n of numbers) {
+    const rule = matchMetric(n.label, n.unit);
+    if (rule) rules.set(rule.indicatorCode, rule);
   }
-
-  const charts = new Map<string, MetricChartData>();
-  for (const [code, rule] of rulesByCode) {
-    const data = await getMetricChartData(rule);
-    if (data) charts.set(code, data);
-  }
-  return charts;
+  const charts = await Promise.all([...rules.values()].map(getMetricChartData));
+  return charts.filter((c): c is MetricChartData => c !== null);
 }
 
 export default async function EventPage({
@@ -52,112 +36,77 @@ export default async function EventPage({
     notFound();
   }
 
-  const render = await getEventRender(id, "summary_30s");
-  const allClaims = render?.sentences.flatMap((s) => s.claims) ?? [];
-  const metricCharts = await loadMetricCharts(allClaims);
-  const story = await getStoryForEvent(id);
+  const [story, strip, numbers] = await Promise.all([
+    getEventStory(event.id),
+    getStoryStrip(event.id),
+    getEventFactNumbers(event.members.map((m) => m.articleId)),
+  ]);
+  const figures = story ? pickKeyFigures(story, numbers) : [];
+  const charts = await loadMetricCharts(numbers);
+
+  const outlets = new Set(event.members.map((m) => m.sourceName)).size;
+  // members отсортированы от новых к старым.
+  const lastPublished = event.members[0]?.publishedAt ?? event.updatedAt;
 
   return (
-    <main className="mx-auto flex max-w-2xl flex-1 flex-col px-4 py-8 sm:px-6">
-      <Link
-        href="/"
-        className="text-sm text-zinc-500 hover:underline dark:text-zinc-400"
-      >
-        ← На главную
+    <main className="mx-auto w-full max-w-5xl flex-1 px-4 pb-20 pt-6 sm:px-6">
+      <Link href="/" className="text-sm text-muted hover:text-foreground hover:underline">
+        На главную
       </Link>
 
-      <article className="mt-4 flex flex-col gap-4">
-        <h1 className="text-2xl font-bold leading-tight text-zinc-900 dark:text-zinc-50">
-          {event.title}
-        </h1>
-        <p className="text-sm text-zinc-500 dark:text-zinc-500">
-          {event.members.length} {sourceWord(event.members.length)} · обновлено{" "}
-          {formatDate(event.updatedAt)}
-        </p>
+      <article className="mt-8 grid gap-x-16 gap-y-12 lg:grid-cols-[minmax(0,42rem)_minmax(0,1fr)]">
+        <div className="flex min-w-0 flex-col gap-8">
+          <header>
+            <h1 className="font-serif text-[clamp(1.875rem,1.4rem+2.2vw,2.75rem)] font-semibold leading-[1.15] tracking-[-0.01em] text-balance [overflow-wrap:anywhere]">
+              {story?.title ?? event.title}
+            </h1>
+            {story?.lead && (
+              <p className="mt-5 font-serif text-[1.3125rem] leading-normal text-pretty">{story.lead}</p>
+            )}
+            <p className="mt-5 text-sm text-muted">
+              По материалам {outlets} {plural(outlets, "издания", "изданий", "изданий")}, последний вышел{" "}
+              {formatDate(lastPublished)}
+            </p>
+          </header>
 
-        <div className="flex flex-wrap gap-4">
-          <Link
-            href={`/events/${id}/compare`}
-            className="text-sm text-zinc-600 hover:underline dark:text-zinc-400"
-          >
-            Сравнить подачи →
-          </Link>
-          {story && (
-            <Link
-              href={`/stories/${story.id}`}
-              className="text-sm text-zinc-600 hover:underline dark:text-zinc-400"
-            >
-              Сюжет: {story.title} →
-            </Link>
+          {figures.length > 0 && <KeyFigures figures={figures} />}
+
+          {story ? (
+            <>
+              <p className="flex items-center gap-2 text-sm text-muted">
+                <span aria-hidden className="size-[7px] shrink-0 rounded-full bg-firefly" />
+                Огонёк в конце предложения открывает цитату и издание
+              </p>
+              <StoryText sections={story.sections} />
+            </>
+          ) : (
+            <p className="text-muted">
+              Текст об этом событии ещё не написан. Он появится после следующей обработки новостей.
+            </p>
+          )}
+
+          {charts.map((chart) => (
+            <MetricLineChart key={chart.sourceUrl} {...chart} />
+          ))}
+
+          {story && story.background.length > 0 && (
+            <aside aria-labelledby="background-heading" className="rounded-lg bg-raised px-5 py-5">
+              <h2 id="background-heading" className="text-base font-semibold">
+                Справка
+              </h2>
+              <p className="mt-2 leading-relaxed text-pretty">{story.background.join(" ")}</p>
+              <p className="mt-3 text-sm text-muted">Из общих знаний нейросети, а не из статей об этом событии.</p>
+            </aside>
           )}
         </div>
 
-        {render ? (
-          <ul className="mt-2 flex flex-col gap-2">
-            {render.sentences.map((sentence, i) =>
-              sentence.claims.length > 0 ? (
-                <li key={i}>
-                  <details className="group rounded-lg border border-zinc-200 p-3 open:bg-zinc-50 dark:border-zinc-800 dark:open:bg-zinc-900">
-                    <summary className="cursor-pointer list-none text-base leading-relaxed text-zinc-900 [&::-webkit-details-marker]:hidden dark:text-zinc-50">
-                      {sentence.text}
-                    </summary>
-                    <div className="mt-2 flex flex-col gap-3 border-t border-zinc-200 pt-2 dark:border-zinc-800">
-                      {sentence.claims.map((c) => (
-                        <div key={c.claimId} className="text-sm text-zinc-600 dark:text-zinc-400">
-                          {c.bucket && <BucketBadge bucket={c.bucket} sourceCount={c.sourceCount} />}
-                          <p className="mt-1">«{c.evidence}»</p>
-                          <a
-                            href={c.sourceUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="underline"
-                          >
-                            {c.sourceName}
-                          </a>
-                          {c.numbers.map((n) => {
-                            const rule = matchMetric(n.label, n.unit);
-                            const chart = rule ? metricCharts.get(rule.indicatorCode) : null;
-                            return chart ? <MetricLineChart key={n.label} {...chart} /> : null;
-                          })}
-                        </div>
-                      ))}
-                    </div>
-                  </details>
-                </li>
-              ) : (
-                <li key={i} className="px-3 text-base leading-relaxed text-zinc-900 dark:text-zinc-50">
-                  {sentence.text}
-                </li>
-              )
-            )}
-          </ul>
-        ) : (
-          <p className="text-sm italic text-zinc-500 dark:text-zinc-500">
-            Краткая сводка по этому событию пока не готова.
-          </p>
-        )}
-
-        <h2 className="mt-6 text-sm font-semibold text-zinc-500 dark:text-zinc-500">Источники</h2>
-        <ul className="mt-2 flex flex-col divide-y divide-zinc-200 dark:divide-zinc-800">
-          {event.members.map((member) => (
-            <li key={member.articleId} className="py-4 first:pt-0">
-              <Link href={`/articles/${member.articleId}`} className="group block">
-                <p className="text-xs font-medium text-zinc-500 dark:text-zinc-500">
-                  {member.sourceName}
-                  {member.publishedAt && ` · ${formatDate(member.publishedAt)}`}
-                </p>
-                <h2 className="mt-1 text-base font-semibold leading-snug text-zinc-900 group-hover:underline dark:text-zinc-50">
-                  {member.title}
-                </h2>
-                {member.lead && (
-                  <p className="mt-1 line-clamp-2 text-sm text-zinc-600 dark:text-zinc-400">
-                    {member.lead}
-                  </p>
-                )}
-              </Link>
-            </li>
-          ))}
-        </ul>
+        <div className="flex min-w-0 flex-col gap-12 lg:pt-2">
+          {story && story.timeline.length > 0 && <EventTimeline items={story.timeline} />}
+          {strip && <StoryStrip strip={strip} />}
+          <Link href={`/events/${event.id}/compare`} className="text-sm text-muted underline underline-offset-2 hover:text-foreground">
+            Сравнить подачи
+          </Link>
+        </div>
       </article>
     </main>
   );

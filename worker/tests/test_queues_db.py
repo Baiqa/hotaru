@@ -338,6 +338,72 @@ def test_merge_drops_absorbed_claim_groups_so_facts_are_regrouped(conn):
         assert row["status"] == "merged" and row["canonical_id"] == canonical
 
 
+def test_save_story_render_replaces_quotes_and_timeline(conn):
+    event_id = make_event(conn, sources=1)
+    article_id = str(db.event_articles_for_story(conn, event_id)[0]["article_id"])
+
+    def result(*texts, timeline=()):
+        return {
+            "ok": True, "title": "Заголовок", "lead": "Лид.", "background": ["Справка."],
+            "sections": [{"heading": "Раздел", "sentences": [
+                {"text": t, "quotes": [{"article_id": article_id, "quote": "текст"}]} for t in texts]}],
+            "timeline": [{"text": t, "when": None, "article_id": article_id, "quote": "текст"} for t in timeline],
+        }
+
+    db.save_story_render(conn, event_id, "m1", result("А.", "Б.", timeline=("х", "у", "z")))
+    db.save_story_render(conn, event_id, "m2", result("В."))
+    with conn.cursor() as cur:
+        cur.execute("select id, body, model, title from renders where event_id = %s and format = 'full_story'", (event_id,))
+        rows = cur.fetchall()
+        assert len(rows) == 1 and rows[0]["model"] == "m2" and '"В."' in rows[0]["body"]
+        cur.execute("select count(*) n from render_quotes where render_id = %s", (rows[0]["id"],))
+        assert cur.fetchone()["n"] == 1
+        cur.execute("select count(*) n from render_timeline where render_id = %s", (rows[0]["id"],))
+        assert cur.fetchone()["n"] == 0
+    with pytest.raises(ValueError):
+        db.save_story_render(conn, event_id, "m", {**result("Г."), "ok": False})
+
+
+def _story_with(conn, *event_ids) -> str:
+    with conn.cursor() as cur:
+        zero = "[" + ",".join(["0"] * 768) + "]"
+        cur.execute("insert into stories (title, started_at) values ('сюжет', now()) returning id")
+        story_id = cur.fetchone()["id"]
+        for i, event_id in enumerate(event_ids, 1):
+            cur.execute("update events set centroid = %s::vector where id = %s", (zero, event_id))
+            cur.execute("insert into story_events (event_id, story_id, position) values (%s, %s, %s)", (event_id, story_id, i))
+    return story_id
+
+
+def _story_state(conn, story_id):
+    with conn.cursor() as cur:
+        cur.execute("select event_id from story_events where story_id = %s order by position", (story_id,))
+        events = [r["event_id"] for r in cur.fetchall()]
+        cur.execute("select status from stories where id = %s", (story_id,))
+        return events, cur.fetchone()["status"]
+
+
+def test_merge_removes_absorbed_event_from_its_story(conn):
+    canonical, absorbed, other = make_event(conn), make_event(conn), make_event(conn)
+    shared = _story_with(conn, canonical, absorbed)
+    db.merge_events(conn, canonical, absorbed)
+    assert _story_state(conn, shared) == ([canonical], "active")
+
+    # Сюжет, где было только поглощённое событие, пустеет и скрывается.
+    lonely = _story_with(conn, other)
+    db.merge_events(conn, canonical, other)
+    assert _story_state(conn, lonely) == ([], "merged")
+
+
+def test_merge_moves_story_link_when_canonical_has_no_story(conn):
+    canonical, absorbed = make_event(conn), make_event(conn)
+    with conn.cursor() as cur:
+        cur.execute("update events set centroid = ('[' || rtrim(repeat('0,', 768), ',') || ']')::vector where id = %s", (canonical,))
+    story_id = _story_with(conn, absorbed)
+    db.merge_events(conn, canonical, absorbed)
+    assert _story_state(conn, story_id) == ([canonical], "active")
+
+
 def test_event_originals_returns_texts_and_publication_years(conn):
     event_id = make_event(conn, sources=2)
     texts, years = db.event_originals(conn, event_id)
