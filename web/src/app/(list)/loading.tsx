@@ -1,15 +1,20 @@
+import { EVENT_GRID, EVENT_GRID_LEAD } from "@/lib/event-grid";
+
 // Скелетон вместо спиннера (раздел 2 CLAUDE.md). Живёт в route group (list),
 // поэтому не оборачивает /articles/[id] в Suspense — иначе notFound() там
 // превращается в мягкий 200 вместо настоящего 404 (см. память по проекту).
 export default function Loading() {
   return (
-    <main className="mx-auto flex max-w-2xl flex-1 flex-col gap-4 px-4 py-8 sm:px-6">
-      <ul className="flex flex-col divide-y divide-zinc-200 dark:divide-zinc-800">
-        {Array.from({ length: 5 }).map((_, i) => (
-          <li key={i} className="flex flex-col gap-2 py-5 first:pt-0 animate-pulse">
-            <div className="h-5 w-4/5 rounded bg-zinc-200 dark:bg-zinc-800" />
-            <div className="h-4 w-full rounded bg-zinc-200 dark:bg-zinc-800" />
-            <div className="h-3 w-1/3 rounded bg-zinc-200 dark:bg-zinc-800" />
+    <main className="shell flex-1 pb-20 pt-10">
+      <ul className={EVENT_GRID}>
+        {Array.from({ length: 13 }, (_, i) => (
+          <li
+            key={i}
+            className={`flex flex-col gap-3 border-t border-line pt-5 motion-safe:animate-pulse ${i === 0 ? EVENT_GRID_LEAD : ""}`}
+          >
+            <div className={`w-11/12 rounded bg-raised ${i === 0 ? "h-28" : "h-12"}`} />
+            <div className={`w-full rounded bg-raised ${i === 0 ? "h-36" : "h-16"}`} />
+            <div className="h-4 w-1/3 rounded bg-raised" />
           </li>
         ))}
       </ul>

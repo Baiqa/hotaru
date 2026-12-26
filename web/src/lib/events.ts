@@ -3,6 +3,7 @@ import { supabase } from "./supabase";
 export type EventSummary = {
   id: string;
   title: string;
+  summary: string | null;
   startedAt: string;
   updatedAt: string;
   sourceNames: string[];
@@ -45,7 +46,10 @@ type EventListRow = {
   started_at: string;
   updated_at: string;
   event_articles: EventArticleRow[] | null;
+  renders?: RenderRow[] | null;
 };
+
+type RenderRow = { format: string; lang: string; title: string | null; lead: string | null; body: string };
 
 const EVENT_LIST_LIMIT = 30;
 const MAX_CANONICAL_HOPS = 5;
@@ -69,9 +73,15 @@ function sourceNamesOf(row: EventListRow): string[] {
 }
 
 function toEventSummary(row: EventListRow): EventSummary {
+  const ru = (row.renders ?? []).filter((r) => r.lang === "ru");
+  const story = ru.find((r) => r.format === "full_story");
+  // body сводки — по предложению на строку, см. renders.ts.
+  const brief = ru.find((r) => r.format === "summary_30s")?.body.trim().replaceAll("\n", " ");
   return {
     id: row.id,
-    title: row.title,
+    // Свой русский заголовок, если материал уже написан; иначе — заголовок первой статьи.
+    title: story?.title ?? row.title,
+    summary: story?.lead || brief || null,
     startedAt: row.started_at,
     updatedAt: row.updated_at,
     sourceNames: sourceNamesOf(row),
@@ -82,8 +92,9 @@ function toEventSummary(row: EventListRow): EventSummary {
 export async function listEvents(): Promise<EventSummary[]> {
   const { data, error } = await supabase
     .from("events")
-    .select("id, title, started_at, updated_at, event_articles(articles(sources(name)))")
+    .select("id, title, started_at, updated_at, event_articles(articles(sources(name))), renders(format, lang, title, lead, body)")
     .eq("status", "active")
+    .in("renders.format", ["full_story", "summary_30s"])
     .order("updated_at", { ascending: false })
     .limit(EVENT_LIST_LIMIT);
 
@@ -179,14 +190,6 @@ export async function getEventById(id: string): Promise<EventDetail | null> {
     return null;
   }
   return toEventDetail(data as unknown as EventListRow);
-}
-
-export function sourceWord(count: number): string {
-  const mod10 = count % 10;
-  const mod100 = count % 100;
-  if (mod10 === 1 && mod100 !== 11) return "источник";
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "источника";
-  return "источников";
 }
 
 export async function getEventIdForArticle(articleId: string): Promise<string | null> {

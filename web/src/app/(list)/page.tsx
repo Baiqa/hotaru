@@ -1,34 +1,64 @@
 import Link from "next/link";
-import { listEvents, sourceWord } from "@/lib/events";
-import { formatDate } from "@/lib/format-date";
+import { Lights } from "@/components/Lights";
+import { EVENT_GRID, EVENT_GRID_LEAD } from "@/lib/event-grid";
+import { listEvents, type EventSummary } from "@/lib/events";
+import { formatDate, plural } from "@/lib/format-date";
 
 // Без этого Next.js выполняет запрос один раз при `next build` и замораживает
 // список — новые события из кроновых прогонов воркера не будут появляться.
 export const dynamic = "force-dynamic";
 
+/** Главное — событие, о котором больше всего материалов; остальные остаются по свежести. */
+function withLeadFirst(events: EventSummary[]): EventSummary[] {
+  if (events.length === 0) return events;
+  const lead = events.reduce((best, e) => (e.articleCount > best.articleCount ? e : best));
+  return [lead, ...events.filter((e) => e !== lead)];
+}
+
+function EventItem({ event, lead }: { event: EventSummary; lead: boolean }) {
+  return (
+    <li className={`relative border-t border-line pt-5 ${lead ? EVENT_GRID_LEAD : ""}`}>
+      <Lights count={event.sourceNames.length} />
+      <Link href={`/events/${event.id}`} className="group block">
+        <h2
+          className={`font-serif font-semibold text-pretty [overflow-wrap:anywhere] group-hover:underline group-hover:decoration-firefly group-hover:decoration-2 group-hover:underline-offset-4 ${
+            lead
+              ? "text-[clamp(1.75rem,1.2rem+1.9vw,3.25rem)] leading-[1.12] tracking-[-0.01em]"
+              : "text-[1.3125rem] leading-snug"
+          }`}
+        >
+          {event.title}
+        </h2>
+        {event.summary && (
+          <p
+            className={
+              lead
+                ? "mt-5 line-clamp-6 max-w-[42rem] font-serif text-[1.25rem] leading-relaxed"
+                : "mt-2 line-clamp-3 leading-relaxed text-muted"
+            }
+          >
+            {event.summary}
+          </p>
+        )}
+        <p className="mt-3 text-sm">{event.sourceNames.join(", ")}</p>
+        <p className="mt-0.5 text-sm text-muted">
+          {event.articleCount} {plural(event.articleCount, "материал", "материала", "материалов")},{" "}
+          {formatDate(event.updatedAt)}
+        </p>
+      </Link>
+    </li>
+  );
+}
+
 export default async function Home() {
-  const events = await listEvents();
+  const events = withLeadFirst(await listEvents());
 
   return (
-    <main className="mx-auto flex max-w-2xl flex-1 flex-col gap-4 px-4 py-8 sm:px-6">
-      <ul className="flex flex-col divide-y divide-zinc-200 dark:divide-zinc-800">
-        {events.map((event) => (
-          <li key={event.id} className="py-5 first:pt-0">
-            <Link href={`/events/${event.id}`} className="group block">
-              <h2 className="text-lg font-semibold leading-snug text-zinc-900 group-hover:underline dark:text-zinc-50">
-                {event.title}
-              </h2>
-              {event.sourceNames.length > 0 && (
-                <p className="mt-1.5 line-clamp-2 text-sm text-zinc-600 dark:text-zinc-400">
-                  {event.sourceNames.join(" · ")}
-                </p>
-              )}
-              <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-500">
-                {event.articleCount} {sourceWord(event.articleCount)}
-                {` · ${formatDate(event.updatedAt)}`}
-              </p>
-            </Link>
-          </li>
+    <main className="shell flex-1 pb-20 pt-10">
+      <h1 className="sr-only">События</h1>
+      <ul className={EVENT_GRID}>
+        {events.map((event, i) => (
+          <EventItem key={event.id} event={event} lead={i === 0} />
         ))}
       </ul>
     </main>

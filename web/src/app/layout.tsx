@@ -40,7 +40,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     >
       <body className="min-h-full flex flex-col">
         <header className="border-b border-line py-4">
-          <div className="mx-auto max-w-5xl px-4 sm:px-6">
+          <div className="shell">
             <Link href="/" className="text-lg font-bold text-foreground">
               Hotaru
             </Link>

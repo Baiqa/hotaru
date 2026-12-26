@@ -1,81 +1,61 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { SourceList } from "@/components/SourceList";
 import { getEventById } from "@/lib/events";
 import { getEventComparison, type ComparisonFact } from "@/lib/comparison";
+import { getEventStory } from "@/lib/story-render";
 
 export const dynamic = "force-dynamic";
 
+/** Строка матрицы: факт раскрывается в формулировки изданий, огонёк — издание его упомянуло. */
 function FactRow({ fact, sources }: { fact: ComparisonFact; sources: string[] }) {
-  const isDisputed = fact.bucket === "disputed";
-
   return (
-    <details className="group" style={{ display: "contents" }}>
-      <summary
-        className="cursor-pointer list-none [&::-webkit-details-marker]:hidden"
-        style={{ display: "contents" }}
-      >
-        <div
-          className={`border-t border-zinc-200 px-2 py-2 text-sm text-zinc-900 group-open:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-50 dark:group-open:bg-zinc-900 ${
-            isDisputed ? "bg-amber-50 dark:bg-amber-950/30" : ""
-          }`}
-        >
-          {fact.representativeText}
-          {isDisputed && (
-            <span className="ml-2 inline-block rounded-full border border-amber-300 px-2 py-0.5 text-xs font-medium text-amber-700 dark:border-amber-700 dark:text-amber-400">
-              Расходится
-            </span>
-          )}
-        </div>
-        {sources.map((source) => (
-          <div
+    <tr className="block border-t border-line py-4 align-top md:table-row md:py-0">
+      <th scope="row" className="block text-left font-normal md:table-cell md:py-3 md:pr-8">
+        <details>
+          <summary className="cursor-pointer list-none leading-snug hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-firefly [&::-webkit-details-marker]:hidden">
+            {fact.representativeText}
+            {fact.bucket === "disputed" && (
+              <span className="ml-2 inline-block rounded-full bg-glow px-2 py-0.5 text-sm font-medium">Расходится</span>
+            )}
+          </summary>
+          <ul className="mt-3 flex max-w-[44rem] flex-col gap-2 rounded-lg bg-raised px-4 py-3 text-sm leading-normal">
+            {fact.members.map((m, i) => (
+              <li key={i}>
+                {m.text}{" "}
+                <a
+                  href={m.sourceUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="whitespace-nowrap text-muted underline underline-offset-2 hover:text-foreground"
+                >
+                  {m.sourceName}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </details>
+      </th>
+      {sources.map((source) => {
+        const mentioned = fact.sourceNames.includes(source);
+        return (
+          // На телефоне столбцов нет: под фактом перечислены только упомянувшие его издания.
+          <td
             key={source}
-            className={`border-t border-zinc-200 px-2 py-2 text-center text-sm text-zinc-500 group-open:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-500 dark:group-open:bg-zinc-900 ${
-              isDisputed ? "bg-amber-50 dark:bg-amber-950/30" : ""
-            }`}
+            className={`${mentioned ? "mr-4 mt-2 inline-flex items-center gap-1.5" : "hidden"} text-sm text-muted md:table-cell md:px-3 md:py-3 md:text-center`}
           >
-            {fact.sourceNames.includes(source) ? "✓" : "—"}
-          </div>
-        ))}
-      </summary>
-      <div
-        style={{ gridColumn: "1 / -1" }}
-        className="flex flex-col gap-2 border-t border-zinc-200 bg-zinc-50 px-3 py-3 text-sm dark:border-zinc-800 dark:bg-zinc-900"
-      >
-        {fact.bucket === "confirmed" && (
-          <>
-            <p className="text-zinc-700 dark:text-zinc-300">«{fact.representativeText}»</p>
-            <p className="text-xs text-zinc-500 dark:text-zinc-500">
-              Подтвердили: {fact.sourceNames.join(", ")}
-            </p>
-          </>
-        )}
-        {fact.bucket === "unique" && fact.members[0] && (
-          <p className="text-zinc-700 dark:text-zinc-300">
-            Только <span className="font-medium">{fact.members[0].sourceName}</span> упоминает, что «
-            {fact.members[0].text}»
-          </p>
-        )}
-        {isDisputed &&
-          fact.members.map((m, i) => (
-            <p key={i} className="text-zinc-700 dark:text-zinc-300">
-              <span className="font-medium">{m.sourceName}</span>: «{m.text}»
-            </p>
-          ))}
-        <div className="flex flex-wrap gap-3 pt-1">
-          {fact.members.map((m, i) => (
-            <a
-              key={i}
-              href={m.sourceUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-xs text-zinc-500 underline dark:text-zinc-500"
-            >
-              {m.sourceName}
-            </a>
-          ))}
-        </div>
-      </div>
-    </details>
+            {mentioned ? (
+              <>
+                <span aria-hidden className="inline-block size-[9px] rounded-full bg-firefly" />
+                <span className="md:sr-only">{source}</span>
+              </>
+            ) : (
+              <span className="sr-only">не упоминает</span>
+            )}
+          </td>
+        );
+      })}
+    </tr>
   );
 }
 
@@ -91,58 +71,53 @@ export default async function ComparePage({
     notFound();
   }
 
-  const comparison = await getEventComparison(id);
+  const [comparison, story] = await Promise.all([getEventComparison(id), getEventStory(event.id)]);
 
   return (
-    <main className="mx-auto flex max-w-2xl flex-1 flex-col px-4 py-8 sm:px-6">
-      <Link href={`/events/${id}`} className="text-sm text-zinc-500 hover:underline dark:text-zinc-400">
-        ← К событию
+    <main className="shell flex-1 pb-20 pt-6">
+      <Link href={`/events/${id}`} className="text-sm text-muted hover:text-foreground hover:underline">
+        К событию
       </Link>
 
-      <article className="mt-4 flex flex-col gap-4">
-        <h1 className="text-2xl font-bold leading-tight text-zinc-900 dark:text-zinc-50">
-          {event.title}
+      <article className="mt-8 flex flex-col gap-10">
+        <h1 className="max-w-[80rem] font-serif text-[clamp(1.75rem,1.2rem+1.9vw,3.25rem)] font-semibold leading-[1.12] tracking-[-0.01em] text-pretty [overflow-wrap:anywhere]">
+          {story?.title ?? event.title}
         </h1>
 
-        <div className="flex flex-wrap gap-3">
-          {event.members.map((m) => (
-            <a
-              key={m.articleId}
-              href={`/articles/${m.articleId}`}
-              className="min-w-[160px] flex-1 rounded-lg border border-zinc-200 p-3 text-sm hover:border-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-700"
-            >
-              <p className="text-xs font-medium text-zinc-500 dark:text-zinc-500">{m.sourceName}</p>
-              <p className="mt-1 leading-snug text-zinc-900 dark:text-zinc-50">{m.title}</p>
-            </a>
-          ))}
-        </div>
+        <SourceList members={event.members} />
 
         {comparison ? (
-          <div className="mt-2 overflow-x-auto">
-            <div
-              className="inline-grid min-w-full"
-              style={{
-                gridTemplateColumns: `minmax(220px, 1fr) repeat(${comparison.sources.length}, minmax(90px, auto))`,
-              }}
-            >
-              <div className="px-2 py-2 text-xs font-semibold text-zinc-500 dark:text-zinc-500">Факт</div>
-              {comparison.sources.map((source) => (
-                <div
-                  key={source}
-                  className="truncate px-2 py-2 text-xs font-semibold text-zinc-500 dark:text-zinc-500"
-                  title={source}
-                >
-                  {source}
-                </div>
-              ))}
-              {comparison.facts.map((fact) => (
-                <FactRow key={fact.groupId} fact={fact} sources={comparison.sources} />
-              ))}
+          <section aria-labelledby="facts-heading">
+            <h2 id="facts-heading" className="text-base font-semibold">
+              Какой факт кто упомянул
+            </h2>
+            <p className="mt-1 text-sm text-muted">Нажмите на факт, чтобы увидеть формулировки изданий</p>
+            <div className="mt-4 overflow-x-auto">
+              <table className="block w-full border-collapse md:table">
+                <thead className="hidden md:table-header-group">
+                  <tr className="align-bottom text-sm text-muted">
+                    <th scope="col" className="w-1/2 py-2 pr-8 text-left font-medium">
+                      Факт
+                    </th>
+                    {comparison.sources.map((source) => (
+                      <th key={source} scope="col" className="px-3 py-2 text-center font-medium">
+                        {source}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="block md:table-row-group">
+                  {comparison.facts.map((fact) => (
+                    <FactRow key={fact.groupId} fact={fact} sources={comparison.sources} />
+                  ))}
+                </tbody>
+              </table>
             </div>
-          </div>
+          </section>
         ) : (
-          <p className="text-sm italic text-zinc-500 dark:text-zinc-500">
-            Пока недостаточно сгруппированных фактов, чтобы сравнить подачи — заходите позже.
+          <p className="text-muted">
+            Сравнивать пока нечего: факты этого события ещё не сгруппированы по изданиям. Таблица появится после
+            следующей обработки новостей.
           </p>
         )}
       </article>
