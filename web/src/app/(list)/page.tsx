@@ -43,7 +43,7 @@ function EventItem({ event, lead }: { event: EventSummary; lead: boolean }) {
         <p className="mt-3 text-sm">{event.sourceNames.join(", ")}</p>
         <p className="mt-0.5 text-sm text-muted">
           {event.articleCount} {plural(event.articleCount, "материал", "материала", "материалов")},{" "}
-          {formatDate(event.updatedAt)}
+          {formatDate(event.lastArticleAt)}
         </p>
       </Link>
     </li>
