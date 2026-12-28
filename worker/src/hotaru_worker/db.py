@@ -1,3 +1,4 @@
+import json
 import logging
 import os
 from contextlib import contextmanager
@@ -791,6 +792,31 @@ def merge_events(conn, canonical_id: str, absorbed_id: str) -> None:
             """,
             (absorbed_id, canonical_id),
         )
+    move_story_link_on_merge(conn, canonical_id, absorbed_id)
+
+
+def move_story_link_on_merge(conn, canonical_id: str, absorbed_id: str) -> None:
+    """Слитое событие уходит из своего сюжета: если каноническое ещё без сюжета — его место
+    занимает оно, иначе связь удаляется. Раньше связь оставалась, и на странице сюжета
+    копились пустые дубли (462 записи, 11 из 18 пунктов сюжета Nvidia — 2026-12-16). Сюжет,
+    в котором не осталось событий, получает статус 'merged' и со страниц пропадает."""
+    with conn.cursor() as cur:
+        cur.execute("select story_id from story_events where event_id = %s", (absorbed_id,))
+        row = cur.fetchone()
+        if row is None:
+            return
+        story_id = row["story_id"]
+        cur.execute("select 1 from story_events where event_id = %s", (canonical_id,))
+        if cur.fetchone() is None:
+            cur.execute("update story_events set event_id = %s where event_id = %s", (canonical_id, absorbed_id))
+        else:
+            cur.execute("delete from story_events where event_id = %s", (absorbed_id,))
+        cur.execute("select 1 from story_events where story_id = %s limit 1", (story_id,))
+        if cur.fetchone() is None:
+            cur.execute("update stories set status = 'merged', updated_at = now() where id = %s", (story_id,))
+            return
+    recompute_story_centroid(conn, story_id)
+    recompute_story_positions(conn, story_id)
 
 
 def event_member_embeddings(conn, event_id: str) -> list[dict]:
@@ -1156,6 +1182,45 @@ def event_originals(conn, event_id: str) -> tuple[list[str], set[int]]:
     return texts, years
 
 
+def event_articles_for_story(conn, event_id: str) -> list[dict]:
+    """Статьи события для полного материала (story_synthesis, формат full_story): в отличие
+    от summary_30s модель читает сами статьи."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            select a.id as article_id, a.source_id, s.name as source_name, a.title, a.lead, a.body,
+                   a.published_at
+            from event_articles ea
+            join articles a on a.id = ea.article_id
+            join sources s on s.id = a.source_id
+            where ea.event_id = %s
+            """,
+            (event_id,),
+        )
+        return cur.fetchall()
+
+
+def story_context_for_event(conn, event_id: str, limit: int) -> list[dict]:
+    """Краткие сводки предыдущих (по started_at) активных событий того же сюжета — контекст
+    для полного материала. Слитые события пропускаются: у них нет статей и текста."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            select e.started_at, r.body as summary
+            from story_events se
+            join story_events me on me.story_id = se.story_id and me.event_id = %(event_id)s
+            join events cur on cur.id = me.event_id
+            join events e on e.id = se.event_id
+            join renders r on r.event_id = e.id and r.format = 'summary_30s'
+            where e.status = 'active' and e.id <> cur.id and e.started_at < cur.started_at
+            order by e.started_at desc
+            limit %(limit)s
+            """,
+            {"event_id": event_id, "limit": limit},
+        )
+        return list(reversed(cur.fetchall()))
+
+
 def save_render(
     conn, event_id: str, format: str, lang: str, body: str, model: str, sentence_claims: list[list[str]]
 ) -> None:
@@ -1180,6 +1245,71 @@ def save_render(
                     "insert into render_claims (render_id, sentence_index, claim_id) values (%s, %s, %s)",
                     (render_id, sentence_index, claim_id),
                 )
+
+
+def core_events_missing_story(conn, since: str) -> list[str]:
+    """Активные события с 2+ изданиями и последней статьёй после since, у которых ещё нет полного
+    материала. Сначала те, о которых написало больше изданий."""
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            select e.id::text as id
+            from events e
+            where e.status = 'active' and e.source_count >= 2 and e.last_article_at > %s::timestamptz
+              and not exists (select 1 from renders r where r.event_id = e.id and r.format = 'full_story' and r.lang = 'ru')
+            order by e.source_count desc, e.last_article_at desc, e.id
+            """,
+            (since,),
+        )
+        return [r["id"] for r in cur.fetchall()]
+
+
+def save_story_render(conn, event_id: str, model: str, result: dict) -> None:
+    """Записывает полный материал (story_synthesis.generate_story, ok=True): апсерт render и полная
+    замена его цитат и хроники. Всё в одной транзакции: соединение в автокоммите, и без неё
+    обрыв посередине оставил бы новый текст со старыми цитатами."""
+    if not result.get("ok"):
+        raise ValueError("негодный материал в БД не пишется")
+    body = json.dumps(
+        {
+            "sections": [
+                {"heading": s["heading"], "sentences": [x["text"] for x in s["sentences"]]} for s in result["sections"]
+            ],
+            "background": result["background"],
+        },
+        ensure_ascii=False,
+    )
+    sentences = [x for s in result["sections"] for x in s["sentences"]]
+    with conn.transaction(), conn.cursor() as cur:
+        cur.execute(
+            """
+            insert into renders (event_id, format, lang, body, model, title, lead)
+            values (%s, 'full_story', 'ru', %s, %s, %s, %s)
+            on conflict (event_id, format, lang)
+            do update set body = excluded.body, model = excluded.model, title = excluded.title,
+                          lead = excluded.lead, updated_at = now()
+            returning id
+            """,
+            (event_id, body, model, result["title"], result["lead"]),
+        )
+        render_id = cur.fetchone()["id"]
+        cur.execute("delete from render_quotes where render_id = %s", (render_id,))
+        cur.execute("delete from render_timeline where render_id = %s", (render_id,))
+        cur.executemany(
+            "insert into render_quotes (render_id, sentence_index, quote_index, article_id, quote) values (%s, %s, %s, %s, %s)",
+            [
+                (render_id, i, j, q["article_id"], q["quote"])
+                for i, sentence in enumerate(sentences)
+                for j, q in enumerate(sentence["quotes"])
+            ],
+        )
+        cur.executemany(
+            "insert into render_timeline (render_id, position, article_id, text, when_text, quote) values (%s, %s, %s, %s, %s, %s)",
+            [
+                (render_id, i, t["article_id"], t["text"], t.get("when"), t["quote"])
+                for i, t in enumerate(result["timeline"])
+            ],
+        )
 
 
 def upsert_metric_series(conn, key: str, label: str, unit: str, source_name: str, source_url: str) -> str:

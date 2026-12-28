@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getStoryById } from "@/lib/stories";
-import { formatDate } from "@/lib/format-date";
+import { formatDate, plural } from "@/lib/format-date";
 
 export const dynamic = "force-dynamic";
 
@@ -18,32 +18,33 @@ export default async function StoryPage({
   }
 
   return (
-    <main className="mx-auto flex max-w-2xl flex-1 flex-col px-4 py-8 sm:px-6">
-      <Link href="/" className="text-sm text-zinc-500 hover:underline dark:text-zinc-400">
-        ← На главную
+    <main className="shell flex-1 pb-20 pt-6">
+      <Link href="/" className="text-sm text-muted hover:text-foreground hover:underline">
+        На главную
       </Link>
 
-      <article className="mt-4 flex flex-col gap-4">
-        <h1 className="text-2xl font-bold leading-tight text-zinc-900 dark:text-zinc-50">
+      <article className="mt-8">
+        <h1 className="max-w-[60rem] font-serif text-[clamp(1.875rem,1.2rem+2.4vw,3.75rem)] font-semibold leading-[1.1] tracking-[-0.01em] text-pretty [overflow-wrap:anywhere]">
           {story.title}
         </h1>
-        <p className="text-sm text-zinc-500 dark:text-zinc-500">
-          {story.events.length} {story.events.length === 1 ? "событие" : "событий"} в сюжете
+        <p className="mt-4 text-sm text-muted">
+          {story.events.length} {plural(story.events.length, "событие", "события", "событий")} в сюжете, от первого к
+          последнему
         </p>
 
-        {/* Вертикальный таймлайн, не горизонтальная метро-схема — единственное
-            жёсткое требование CLAUDE.md §5 здесь — читаемость на телефоне без
-            горизонтального скролла, вертикальный список даёт это при любом
-            числе событий. Хронология сверху вниз (старое -> новое), как
-            рассказ "решение -> реакция -> последствие". */}
-        <ol className="relative mt-2 flex flex-col gap-6 border-l border-zinc-200 pl-6 dark:border-zinc-800">
+        {/* Хронология от старого к новому. На телефоне линия вертикальная (CLAUDE.md §5: без
+            горизонтального скролла), на широком экране идёт слева направо и переносится по строкам. */}
+        <ol className="mt-10 grid gap-y-7 border-l border-line pl-6 sm:grid-cols-[repeat(auto-fit,minmax(17rem,1fr))] sm:gap-y-12 sm:border-l-0 sm:pl-0">
           {story.events.map((event) => (
-            <li key={event.eventId} className="relative">
-              <span className="absolute -left-[29px] top-1.5 h-3 w-3 rounded-full border-2 border-zinc-400 bg-white dark:border-zinc-600 dark:bg-black" />
-              <p className="text-xs text-zinc-500 dark:text-zinc-500">{formatDate(event.startedAt)}</p>
+            <li key={event.eventId} className="relative sm:border-t sm:border-line sm:pr-10 sm:pt-5">
+              <span
+                aria-hidden
+                className="absolute -left-[29px] top-1.5 size-[9px] rounded-full bg-firefly sm:left-0 sm:top-0 sm:-translate-y-1/2"
+              />
+              <p className="text-sm text-muted">{formatDate(event.startedAt)}</p>
               <Link
                 href={`/events/${event.eventId}`}
-                className="mt-1 block text-base font-medium leading-snug text-zinc-900 hover:underline dark:text-zinc-50"
+                className="mt-1 block font-serif text-[1.1875rem] font-semibold leading-snug hover:underline [overflow-wrap:anywhere]"
               >
                 {event.title}
               </Link>

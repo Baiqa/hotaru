@@ -21,7 +21,13 @@ function one<T>(v: T | T[] | null | undefined): T | null {
   return Array.isArray(v) ? (v[0] ?? null) : v;
 }
 
-type EventRow = { id: string; title: string; started_at: string };
+type EventRow = {
+  id: string;
+  title: string;
+  started_at: string;
+  status: string;
+  renders: { format: string; title: string | null }[] | null;
+};
 type StoryEventRow = { position: number; events: EventRow | EventRow[] | null };
 type StoryRow = { id: string; title: string; story_events: StoryEventRow[] | null };
 
@@ -32,7 +38,7 @@ export async function getStoryById(id: string): Promise<Story | null> {
 
   const { data, error } = await supabase
     .from("stories")
-    .select("id, title, story_events(position, events(id, title, started_at))")
+    .select("id, title, story_events(position, events(id, title, started_at, status, renders(format, title)))")
     .eq("id", id)
     .eq("status", "active")
     .order("position", { referencedTable: "story_events", ascending: true })
@@ -49,8 +55,11 @@ export async function getStoryById(id: string): Promise<Story | null> {
   const events = (row.story_events ?? [])
     .map((se) => {
       const ev = one(se.events);
-      if (!ev) return null;
-      return { eventId: ev.id, title: ev.title, startedAt: ev.started_at, position: se.position };
+      // Слитое событие пусто: его статьи у канонического, которое стоит в сюжете само.
+      if (!ev || ev.status !== "active") return null;
+      // Свой русский заголовок, если материал уже написан; иначе — заголовок первой статьи.
+      const title = ev.renders?.find((r) => r.format === "full_story")?.title ?? ev.title;
+      return { eventId: ev.id, title, startedAt: ev.started_at, position: se.position };
     })
     .filter((e): e is StoryEventItem => e !== null);
 
@@ -80,4 +89,22 @@ export async function getStoryForEvent(eventId: string): Promise<{ id: string; t
 
   type Row = { stories: { id: string; title: string } | { id: string; title: string }[] | null };
   return one((data as unknown as Row).stories);
+}
+
+const NEIGHBOURS = 2;
+
+export type StoryStrip = { id: string; total: number; events: StoryEventItem[]; currentId: string };
+
+/** Соседи события в сюжете: до двух до и после. null — события нет в сюжете или оно там одно. */
+export async function getStoryStrip(eventId: string): Promise<StoryStrip | null> {
+  const ref = await getStoryForEvent(eventId);
+  const story = ref ? await getStoryById(ref.id) : null;
+  const at = story?.events.findIndex((e) => e.eventId === eventId) ?? -1;
+  if (!story || at < 0 || story.events.length < 2) return null;
+  return {
+    id: story.id,
+    total: story.events.length,
+    events: story.events.slice(Math.max(0, at - NEIGHBOURS), at + NEIGHBOURS + 1),
+    currentId: eventId,
+  };
 }

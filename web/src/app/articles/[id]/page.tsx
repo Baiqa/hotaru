@@ -21,45 +21,37 @@ export default async function ArticlePage({
   const eventId = await getEventIdForArticle(id);
 
   return (
-    <main className="mx-auto flex max-w-2xl flex-1 flex-col px-4 py-8 sm:px-6">
-      <div className="flex items-center gap-4">
-        <Link
-          href="/"
-          className="text-sm text-zinc-500 hover:underline dark:text-zinc-400"
-        >
-          ← На главную
+    <main className="shell flex-1 pb-20 pt-6">
+      <div className="flex items-center gap-5 text-sm text-muted">
+        <Link href="/" className="hover:text-foreground hover:underline">
+          На главную
         </Link>
         {eventId && (
-          <Link
-            href={`/events/${eventId}`}
-            className="text-sm text-zinc-500 hover:underline dark:text-zinc-400"
-          >
-            ← К событию
+          <Link href={`/events/${eventId}`} className="hover:text-foreground hover:underline">
+            К событию
           </Link>
         )}
       </div>
 
-      <article className="mt-4 flex flex-col gap-4">
-        <h1 className="text-2xl font-bold leading-tight text-zinc-900 dark:text-zinc-50">
+      <article className="mt-8 grid gap-x-16 gap-y-6 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+        <h1 className="font-serif text-[clamp(1.875rem,1.2rem+2.4vw,3.75rem)] font-semibold leading-[1.1] tracking-[-0.01em] text-pretty [overflow-wrap:anywhere]">
           {article.title}
         </h1>
-        <p className="text-sm text-zinc-500 dark:text-zinc-500">
-          {article.sourceName}
-          {article.publishedAt && ` · ${formatDate(article.publishedAt)}`}
-        </p>
-        {article.lead && (
-          <p className="text-base leading-relaxed text-zinc-700 dark:text-zinc-300">
-            {article.lead}
+        <div className="flex max-w-[42rem] flex-col items-start gap-5 xl:pt-2">
+          <p className="text-sm text-muted">
+            {article.sourceName}
+            {article.publishedAt && `, ${formatDate(article.publishedAt)}`}
           </p>
-        )}
-        <a
-          href={article.sourceUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="mt-2 w-fit rounded-full border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-900 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-50 dark:hover:bg-zinc-900"
-        >
-          Читать оригинал: {article.sourceName} →
-        </a>
+          {article.lead && <p className="font-serif text-[1.25rem] leading-relaxed text-pretty">{article.lead}</p>}
+          <a
+            href={article.sourceUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="rounded-full border border-line px-5 py-2.5 text-sm font-medium hover:bg-raised"
+          >
+            Читать оригинал: {article.sourceName}
+          </a>
+        </div>
       </article>
     </main>
   );

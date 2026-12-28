@@ -3,8 +3,8 @@ import type { MetricChartData } from "@/lib/metrics";
 const WIDTH = 400;
 const HEIGHT = 140;
 const PAD = 24;
-// zinc-700, amber-700 — максимум 2 линии в этом MVP (Казахстан + Россия).
-const PALETTE = ["#3f3f46", "#b45309"];
+// Максимум 2 линии в этом MVP (Казахстан + Россия). Цвета темы, чтобы линии были видны и ночью.
+const PALETTE = ["var(--firefly)", "var(--muted)"];
 
 // Чистая функция -> inline SVG, серверный компонент без клиентского JS: для
 // ~15 годовых точек на 2 страны ручная min/max/scale арифметика проще, чем
@@ -27,8 +27,8 @@ export function MetricLineChart({ unit, sourceName, sourceUrl, lines }: MetricCh
   };
 
   return (
-    <figure className="mt-2">
-      <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="w-full text-zinc-300 dark:text-zinc-700">
+    <figure>
+      <svg viewBox={`0 0 ${WIDTH} ${HEIGHT}`} className="w-full text-line">
         <line x1={PAD} y1={HEIGHT - PAD} x2={WIDTH - PAD} y2={HEIGHT - PAD} stroke="currentColor" strokeWidth="1" />
         {lines.map((line, i) => (
           <polyline
@@ -40,14 +40,14 @@ export function MetricLineChart({ unit, sourceName, sourceUrl, lines }: MetricCh
           />
         ))}
       </svg>
-      <figcaption className="mt-1 flex flex-wrap gap-3 text-xs text-zinc-500 dark:text-zinc-500">
+      <figcaption className="mt-1 flex flex-wrap gap-3 text-sm text-muted">
         {lines.map((line, i) => (
           <span key={line.countryName} style={{ color: PALETTE[i % PALETTE.length] }}>
             {line.countryName}
           </span>
         ))}
         <span>
-          {unit} ·{" "}
+          {unit},{" "}
           <a href={sourceUrl} target="_blank" rel="noopener noreferrer" className="underline">
             {sourceName}
           </a>

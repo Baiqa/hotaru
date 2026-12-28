@@ -3,8 +3,10 @@ import { supabase } from "./supabase";
 export type EventSummary = {
   id: string;
   title: string;
+  summary: string | null;
   startedAt: string;
-  updatedAt: string;
+  /** Когда вышла последняя статья события, а не когда его обрабатывал воркер. */
+  lastArticleAt: string;
   sourceNames: string[];
   articleCount: number;
 };
@@ -39,13 +41,18 @@ type EventArticleRow = {
   articles: ArticleWithSourceRow | ArticleWithSourceRow[] | null;
 };
 
-type EventListRow = {
+type EventRow = {
   id: string;
   title: string;
   started_at: string;
-  updated_at: string;
   event_articles: EventArticleRow[] | null;
 };
+
+type EventSummaryRow = EventRow & { last_article_at: string; renders: RenderRow[] };
+
+type EventDetailRow = EventRow & { updated_at: string };
+
+type RenderRow = { format: string; title: string | null; lead: string | null; body: string };
 
 const EVENT_LIST_LIMIT = 30;
 const MAX_CANONICAL_HOPS = 5;
@@ -58,7 +65,7 @@ function one<T>(v: T | T[] | null | undefined): T | null {
   return Array.isArray(v) ? v[0] ?? null : v;
 }
 
-function sourceNamesOf(row: EventListRow): string[] {
+function sourceNamesOf(row: EventRow): string[] {
   const names = new Set<string>();
   for (const ea of row.event_articles ?? []) {
     const article = one(ea.articles);
@@ -68,12 +75,17 @@ function sourceNamesOf(row: EventListRow): string[] {
   return Array.from(names);
 }
 
-function toEventSummary(row: EventListRow): EventSummary {
+function toEventSummary(row: EventSummaryRow): EventSummary {
+  const story = row.renders.find((r) => r.format === "full_story");
+  // body сводки — по предложению на строку, см. renders.ts.
+  const brief = row.renders.find((r) => r.format === "summary_30s")?.body.trim().replaceAll("\n", " ");
   return {
     id: row.id,
-    title: row.title,
+    // Свой русский заголовок, если материал уже написан; иначе — заголовок первой статьи.
+    title: story?.title ?? row.title,
+    summary: story?.lead || brief || null,
     startedAt: row.started_at,
-    updatedAt: row.updated_at,
+    lastArticleAt: row.last_article_at,
     sourceNames: sourceNamesOf(row),
     articleCount: (row.event_articles ?? []).length,
   };
@@ -82,18 +94,24 @@ function toEventSummary(row: EventListRow): EventSummary {
 export async function listEvents(): Promise<EventSummary[]> {
   const { data, error } = await supabase
     .from("events")
-    .select("id, title, started_at, updated_at, event_articles(articles(sources(name)))")
+    .select("id, title, started_at, last_article_at, event_articles(articles(sources(name))), renders!inner(format, title, lead, body)")
     .eq("status", "active")
-    .order("updated_at", { ascending: false })
+    // !inner оставляет только события со своим русским текстом: без него на карточке был бы
+    // лишь заголовок чужой статьи, иногда на английском.
+    .eq("renders.lang", "ru")
+    .in("renders.format", ["full_story", "summary_30s"])
+    // updated_at двигает любая переобработка, поэтому свежесть считаем по статьям.
+    .not("last_article_at", "is", null)
+    .order("last_article_at", { ascending: false })
     .limit(EVENT_LIST_LIMIT);
 
   if (error) {
     throw new Error(`Не удалось загрузить список событий: ${error.message}`);
   }
-  return (data as unknown as EventListRow[]).map(toEventSummary);
+  return (data as unknown as EventSummaryRow[]).map(toEventSummary);
 }
 
-function toEventDetail(row: EventListRow): EventDetail {
+function toEventDetail(row: EventDetailRow): EventDetail {
   const members = (row.event_articles ?? [])
     .map((ea) => {
       const article = one(ea.articles);
@@ -178,15 +196,7 @@ export async function getEventById(id: string): Promise<EventDetail | null> {
   if (!data) {
     return null;
   }
-  return toEventDetail(data as unknown as EventListRow);
-}
-
-export function sourceWord(count: number): string {
-  const mod10 = count % 10;
-  const mod100 = count % 100;
-  if (mod10 === 1 && mod100 !== 11) return "источник";
-  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) return "источника";
-  return "источников";
+  return toEventDetail(data as unknown as EventDetailRow);
 }
 
 export async function getEventIdForArticle(articleId: string): Promise<string | null> {
