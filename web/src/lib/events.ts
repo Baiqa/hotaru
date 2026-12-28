@@ -48,11 +48,11 @@ type EventRow = {
   event_articles: EventArticleRow[] | null;
 };
 
-type EventSummaryRow = EventRow & { last_article_at: string; renders: RenderRow[] | null };
+type EventSummaryRow = EventRow & { last_article_at: string; renders: RenderRow[] };
 
 type EventDetailRow = EventRow & { updated_at: string };
 
-type RenderRow = { format: string; lang: string; title: string | null; lead: string | null; body: string };
+type RenderRow = { format: string; title: string | null; lead: string | null; body: string };
 
 const EVENT_LIST_LIMIT = 30;
 const MAX_CANONICAL_HOPS = 5;
@@ -76,10 +76,9 @@ function sourceNamesOf(row: EventRow): string[] {
 }
 
 function toEventSummary(row: EventSummaryRow): EventSummary {
-  const ru = (row.renders ?? []).filter((r) => r.lang === "ru");
-  const story = ru.find((r) => r.format === "full_story");
+  const story = row.renders.find((r) => r.format === "full_story");
   // body сводки — по предложению на строку, см. renders.ts.
-  const brief = ru.find((r) => r.format === "summary_30s")?.body.trim().replaceAll("\n", " ");
+  const brief = row.renders.find((r) => r.format === "summary_30s")?.body.trim().replaceAll("\n", " ");
   return {
     id: row.id,
     // Свой русский заголовок, если материал уже написан; иначе — заголовок первой статьи.
@@ -95,8 +94,11 @@ function toEventSummary(row: EventSummaryRow): EventSummary {
 export async function listEvents(): Promise<EventSummary[]> {
   const { data, error } = await supabase
     .from("events")
-    .select("id, title, started_at, last_article_at, event_articles(articles(sources(name))), renders(format, lang, title, lead, body)")
+    .select("id, title, started_at, last_article_at, event_articles(articles(sources(name))), renders!inner(format, title, lead, body)")
     .eq("status", "active")
+    // !inner оставляет только события со своим русским текстом: без него на карточке был бы
+    // лишь заголовок чужой статьи, иногда на английском.
+    .eq("renders.lang", "ru")
     .in("renders.format", ["full_story", "summary_30s"])
     // updated_at двигает любая переобработка, поэтому свежесть считаем по статьям.
     .not("last_article_at", "is", null)
