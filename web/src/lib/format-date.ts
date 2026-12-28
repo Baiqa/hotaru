@@ -1,5 +1,9 @@
+// Даты рисует сервер, а на хостинге его часы идут по UTC, поэтому пояс задан явно.
+const TIME_ZONE = "Asia/Almaty";
+
 export function formatDate(iso: string): string {
   return new Intl.DateTimeFormat("ru-RU", {
+    timeZone: TIME_ZONE,
     day: "numeric",
     month: "long",
     hour: "2-digit",
@@ -8,7 +12,7 @@ export function formatDate(iso: string): string {
 }
 
 export function formatDay(iso: string): string {
-  return new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long" }).format(new Date(iso));
+  return new Intl.DateTimeFormat("ru-RU", { timeZone: TIME_ZONE, day: "numeric", month: "long" }).format(new Date(iso));
 }
 
 /** Форма слова по числу: plural(3, "издание", "издания", "изданий") → «издания». */
